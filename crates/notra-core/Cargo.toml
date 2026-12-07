@@ -1,0 +1,20 @@
+[package]
+name = "notra-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Generic platform-agnostic Notion-style block/database/sync core engine in Rust"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+chrono = { workspace = true }
+thiserror = { workspace = true }
+async-trait = { workspace = true }
+tokio = { version = "1", features = ["sync", "time", "rt"] }
+sha2 = { workspace = true }
+hex = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }

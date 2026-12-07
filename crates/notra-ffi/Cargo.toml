@@ -1,0 +1,17 @@
+[package]
+name = "notra-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Generic C-ABI native SDK bridge for building macOS, iOS, Android, Linux, and Windows apps on Notra"
+
+[lib]
+crate-type = ["rlib", "cdylib", "staticlib"]
+
+[dependencies]
+notra-core = { workspace = true }
+notra-storage-sqlite = { workspace = true }
+notra-sync-neon = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }

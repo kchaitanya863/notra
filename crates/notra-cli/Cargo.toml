@@ -1,0 +1,19 @@
+[package]
+name = "notra-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Command-line Notion-style note-taker and Neon DB sync tool for Notra"
+
+[[bin]]
+name = "notra"
+path = "src/main.rs"
+
+[dependencies]
+notra-core = { workspace = true }
+notra-storage-sqlite = { workspace = true }
+notra-sync-neon = { workspace = true }
+tokio = { workspace = true }
+clap = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }

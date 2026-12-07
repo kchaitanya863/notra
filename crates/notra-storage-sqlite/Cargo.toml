@@ -1,0 +1,18 @@
+[package]
+name = "notra-storage-sqlite"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Offline-first SQLite + FTS5 LocalStore implementation for Notra"
+
+[dependencies]
+notra-core = { workspace = true }
+rusqlite = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+async-trait = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
+uuid = { workspace = true }

@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Notra — Offline-First Notion Workspace in Rust</title>
+  <meta name="description" content="Notra is a fast, generic, offline-first Notion-style workspace built in Rust with SQLite FTS5 and Neon DB cloud sync." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles/tokens.css" />
+  <link rel="stylesheet" href="/styles/layout.css" />
+  <link rel="stylesheet" href="/styles/editor.css" />
+  <link rel="stylesheet" href="/styles/database.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Sidebar -->
+    <aside id="sidebar" class="sidebar" aria-label="Workspace Navigation">
+      <div class="sidebar-header">
+        <button id="workspace-switcher-btn" class="workspace-switcher" title="Switch or create workspace">
+          <span id="workspace-icon" class="ws-icon">🧭</span>
+          <span id="workspace-name" class="ws-name">Notra Workspace</span>
+          <span class="ws-chevron">▾</span>
+        </button>
+        <button id="sidebar-collapse-btn" class="icon-btn subtle" title="Collapse sidebar (Cmd+\)">⟨</button>
+      </div>
+
+      <nav class="sidebar-quick-actions">
+        <button id="btn-open-search" class="sidebar-item">
+          <span class="item-icon">⌕</span>
+          <span class="item-label">Search</span>
+          <kbd class="kbd-hint">⌘K</kbd>
+        </button>
+        <button id="btn-open-templates" class="sidebar-item">
+          <span class="item-icon">◫</span>
+          <span class="item-label">Templates</span>
+        </button>
+        <button id="btn-open-graph" class="sidebar-item">
+          <span class="item-icon">◎</span>
+          <span class="item-label">Knowledge Graph</span>
+        </button>
+        <button id="btn-open-sync" class="sidebar-item">
+          <span class="item-icon sync-dot-icon"><span id="sidebar-sync-dot" class="status-dot dot-local"></span></span>
+          <span class="item-label">Sync &amp; Neon DB</span>
+          <span id="sidebar-pending-badge" class="pill-count hidden">0</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-scroll">
+        <section id="favorites-section" class="sidebar-section hidden">
+          <div class="section-header">
+            <span>Favorites</span>
+          </div>
+          <div id="favorites-list" class="tree-list"></div>
+        </section>
+
+        <section class="sidebar-section">
+          <div class="section-header">
+            <span>Pages</span>
+            <button id="btn-new-root-page" class="icon-btn tiny" title="New root page">+</button>
+          </div>
+          <div id="page-tree" class="tree-list"></div>
+        </section>
+      </div>
+
+      <div class="sidebar-footer">
+        <button id="btn-open-import" class="sidebar-item">
+          <span class="item-icon">↥</span>
+          <span class="item-label">Import Markdown</span>
+        </button>
+        <button id="btn-open-trash" class="sidebar-item">
+          <span class="item-icon">⌫</span>
+          <span class="item-label">Trash</span>
+          <span id="trash-count-badge" class="pill-count hidden">0</span>
+        </button>
+        <button id="btn-new-page-footer" class="sidebar-item primary-action">
+          <span class="item-icon">+</span>
+          <span class="item-label">New page</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Content Column -->
+    <div class="main-column">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="sidebar-expand-btn" class="icon-btn hidden" title="Open sidebar (Cmd+\)">☰</button>
+          <nav id="breadcrumbs" class="breadcrumbs" aria-label="Breadcrumb"></nav>
+        </div>
+
+        <div class="topbar-right">
+          <button id="btn-offline-toggle" class="status-chip" title="Toggle offline mode to test local SQLite queue and Neon DB sync">
+            <span class="chip-dot"></span>
+            <span id="offline-toggle-label">Online</span>
+          </button>
+
+          <button id="btn-sync-chip" class="status-chip" title="Sync status — click to sync or configure Neon DB">
+            <span id="sync-chip-icon">☁</span>
+            <span id="sync-chip-label">Local SQLite</span>
+          </button>
+
+          <div class="topbar-divider"></div>
+
+          <button id="btn-favorite-page" class="icon-btn" title="Add to Favorites">☆</button>
+          <button id="btn-comments-drawer" class="icon-btn with-badge" title="Page comments">
+            <span>💬</span>
+            <span id="comments-count-badge" class="mini-badge hidden">0</span>
+          </button>
+          <button id="btn-history-drawer" class="icon-btn" title="Page version history">◷</button>
+          <button id="btn-theme-toggle" class="icon-btn" title="Switch light / dark mode">◐</button>
+          <button id="btn-page-menu" class="icon-btn" title="Page settings &amp; export">•••</button>
+        </div>
+      </header>
+
+      <div class="workspace-body">
+        <main id="editor-scroller" class="editor-scroller">
+          <div id="page-cover-container" class="page-cover-container hidden"></div>
+
+          <article id="page-canvas" class="page-canvas">
+            <div id="page-header" class="page-header">
+              <div class="page-controls-bar">
+                <button id="btn-add-icon" class="ghost-btn">☺ Add icon</button>
+                <button id="btn-add-cover" class="ghost-btn">▤ Add cover</button>
+                <button id="btn-add-comment-top" class="ghost-btn">💬 Add comment</button>
+                <span id="page-locked-pill" class="locked-pill hidden">🔒 Locked</span>
+              </div>
+
+              <div class="page-title-row">
+                <button id="page-icon-btn" class="page-icon-btn hidden" title="Change icon"></button>
+                <h1 id="page-title-input" class="page-title" contenteditable="true" data-placeholder="Untitled" spellcheck="true"></h1>
+              </div>
+            </div>
+
+            <div id="blocks-container" class="blocks-container" role="region" aria-label="Page blocks"></div>
+
+            <div id="editor-tail-click" class="editor-tail-click" title="Click to add a block"></div>
+
+            <section id="backlinks-section" class="backlinks-section hidden">
+              <button id="backlinks-toggle" class="backlinks-header">
+                <span class="backlinks-caret">▸</span>
+                <span id="backlinks-label">Backlinks</span>
+              </button>
+              <div id="backlinks-list" class="backlinks-list hidden"></div>
+            </section>
+
+            <footer id="page-stats-bar" class="page-stats-bar">
+              <span id="page-word-count">0 words</span>
+              <span>·</span>
+              <span id="page-read-time">1 min read</span>
+              <span>·</span>
+              <span id="page-save-indicator">Saved locally</span>
+            </footer>
+          </article>
+        </main>
+
+        <!-- Right Context Drawer (Comments / History / Side Peek Database Row) -->
+        <aside id="right-drawer" class="right-drawer hidden" aria-label="Inspector Drawer">
+          <div class="drawer-header">
+            <div id="drawer-title" class="drawer-title">Details</div>
+            <div class="drawer-header-actions">
+              <button id="drawer-expand-page" class="icon-btn tiny hidden" title="Open as full page">⤢</button>
+              <button id="drawer-close-btn" class="icon-btn tiny" title="Close">✕</button>
+            </div>
+          </div>
+          <div id="drawer-body" class="drawer-body"></div>
+        </aside>
+      </div>
+    </div>
+  </div>
+
+  <!-- Floating Slash Command Menu -->
+  <div id="slash-menu" class="popover-menu slash-menu hidden" role="listbox"></div>
+
+  <!-- Floating Page Mention Menu [[ -->
+  <div id="mention-menu" class="popover-menu mention-menu hidden" role="listbox"></div>
+
+  <!-- Floating Selection Formatting Toolbar -->
+  <div id="selection-toolbar" class="selection-toolbar hidden" role="toolbar">
+    <button data-fmt="bold" title="Bold (Cmd+B)"><strong>B</strong></button>
+    <button data-fmt="italic" title="Italic (Cmd+I)"><em>I</em></button>
+    <button data-fmt="underline" title="Underline (Cmd+U)"><u>U</u></button>
+    <button data-fmt="strikethrough" title="Strikethrough"><s>S</s></button>
+    <button data-fmt="code" title="Inline code (Cmd+E)"><code>&lt;/&gt;</code></button>
+    <span class="toolbar-sep"></span>
+    <button data-fmt="link" title="Add link">🔗</button>
+    <button data-fmt="highlight" title="Highlight yellow">🖍</button>
+  </div>
+
+  <!-- Context Popover (Page Menu / Block Menu / Emoji Picker / Cover Picker / Workspace Switcher / Trash) -->
+  <div id="context-popover" class="popover-menu context-popover hidden"></div>
+
+  <!-- Modal Backdrop -->
+  <div id="modal-backdrop" class="modal-backdrop hidden">
+    <div id="modal-dialog" class="modal-dialog" role="dialog" aria-modal="true"></div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>
