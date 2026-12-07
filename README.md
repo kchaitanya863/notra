@@ -98,7 +98,14 @@ Outputs:
 - Kotlin (Android / JVM) wrapper: [`bindings/kotlin/NotraSDK.kt`](bindings/kotlin/NotraSDK.kt)
 - C Native Demo: [`examples/c_native_app/main.c`](examples/c_native_app/main.c)
 
-### 4. Run All Tests (Including Real PostgreSQL / Neon Sync)
+### 4. Native macOS Desktop App (`Notra.app`)
+Build, package (`dist/Notra.app` and `dist/Notra-macOS-<arch>.dmg`), install into `/Applications`, and launch locally on macOS 13+ (Apple Silicon or Intel):
+```bash
+git clone https://github.com/kchaitanya863/notra.git && cd notra && ./macos/build_macos.sh --install --open
+```
+Pass `--universal` for a fat `arm64` + `x86_64` build. Local SQLite data is stored at `~/Library/Application Support/Notra/notra.db` and embedded server logs at `~/Library/Logs/Notra/server.log`.
+
+### 5. Run All Tests (Including Real PostgreSQL / Neon Sync)
 ```bash
 # Unit + SQLite FTS5 + Neon HTTP SQL + C-FFI + Multi-device sync tests:
 cargo test --workspace

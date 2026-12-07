@@ -1,6 +1,7 @@
 # Rust / Cargo build artifacts
 debug
 target
+/dist
 **/*.rs.bk
 Cargo.rs.bk
 *.pdb

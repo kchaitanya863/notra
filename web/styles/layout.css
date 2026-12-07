@@ -831,3 +831,17 @@
     max-width: 100vw;
   }
 }
+
+/* --- MACOS DESKTOP SHELL --- */
+html.notra-macos .sidebar {
+  padding-top: 34px;
+}
+
+html.notra-macos .sidebar.collapsed + .main-column .topbar {
+  padding-left: 80px;
+}
+
+html.notra-macos .topbar {
+  padding-top: 2px;
+}
+

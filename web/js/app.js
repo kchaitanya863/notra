@@ -41,10 +41,14 @@ const callbacks = {
 };
 
 async function init() {
+  if (window.__NOTRA_MACOS__ && !localStorage.getItem('notra_theme')) {
+    state.theme = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  }
   applyTheme(state.theme);
   setupSelectionToolbar();
   bindChromeEvents();
   bindGlobalShortcuts();
+  setupMacosDesktopChrome();
 
   try {
     // Ensure starter workspace exists on fresh DB
@@ -219,6 +223,9 @@ function applyTheme(theme) {
   state.theme = theme;
   document.documentElement.setAttribute('data-theme', theme);
   localStorage.setItem('notra_theme', theme);
+  if (window.__NOTRA_MACOS__ && window.webkit?.messageHandlers?.notraNative) {
+    window.webkit.messageHandlers.notraNative.postMessage({ type: 'themeChanged', theme });
+  }
 }
 
 function toggleSidebar() {
@@ -330,5 +337,58 @@ function bindGlobalShortcuts() {
     }
   });
 }
+
+function setupMacosDesktopChrome() {
+  if (!window.__NOTRA_MACOS__) return;
+  const native = window.webkit?.messageHandlers?.notraNative;
+  if (!native) return;
+
+  const interactiveSelector = 'button, a, input, select, textarea, [contenteditable="true"]';
+  const topbar = document.querySelector('.topbar');
+  const sidebarHeader = document.querySelector('.sidebar-header');
+  const sidebar = document.getElementById('sidebar');
+
+  const onDragMouseDown = (e) => {
+    if (e.button !== 0 || e.detail !== 1) return;
+    if (e.target.closest(interactiveSelector)) return;
+    native.postMessage({ type: 'dragWindow' });
+  };
+
+  const onZoomDblClick = (e) => {
+    if (e.target.closest(interactiveSelector)) return;
+    native.postMessage({ type: 'toggleZoom' });
+  };
+
+  if (topbar) {
+    topbar.addEventListener('mousedown', onDragMouseDown);
+    topbar.addEventListener('dblclick', onZoomDblClick);
+  }
+  if (sidebarHeader) {
+    sidebarHeader.addEventListener('mousedown', onDragMouseDown);
+    sidebarHeader.addEventListener('dblclick', onZoomDblClick);
+  }
+  if (sidebar) {
+    sidebar.addEventListener('mousedown', (e) => {
+      if (e.clientY > 34) return;
+      onDragMouseDown(e);
+    });
+    sidebar.addEventListener('dblclick', (e) => {
+      if (e.clientY > 34) return;
+      onZoomDblClick(e);
+    });
+  }
+}
+
+window.__notraDesktop = {
+  newPage: () => createPage(null),
+  openSearch: () => openSearchModal(callbacks),
+  openTemplates: () => openTemplatesModal(callbacks),
+  openGraph: () => openGraphModal(callbacks),
+  openSync: () => openSyncModal(callbacks),
+  openImport: () => openImportMarkdownModal(callbacks),
+  toggleSidebar: () => toggleSidebar(),
+  toggleTheme: () => applyTheme(state.theme === 'dark' ? 'light' : 'dark'),
+  getTheme: () => state.theme,
+};
 
 init();

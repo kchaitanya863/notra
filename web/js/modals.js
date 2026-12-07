@@ -697,13 +697,22 @@ export function openPageSettingsMenu(anchorEl, page, callbacks) {
     pop.querySelector('[data-act="exp-json"]').onclick = async () => {
       closePopover();
       const data = await dispatch('export_workspace_json', { workspace_id: page.workspace_id });
-      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const jsonStr = JSON.stringify(data, null, 2);
+      if (window.__NOTRA_MACOS__ && window.webkit?.messageHandlers?.notraNative) {
+        window.webkit.messageHandlers.notraNative.postMessage({
+          type: 'saveFile',
+          filename: 'notra-workspace.json',
+          content: jsonStr,
+        });
+        return;
+      }
+      const blob = new Blob([jsonStr], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
       a.download = 'notra-workspace.json';
       a.click();
-      URL.revokeObjectURL(url);
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
       showToast('Exported workspace JSON');
     };
     pop.querySelector('[data-act="save-tmpl"]').onclick = async () => {

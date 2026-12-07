@@ -3,6 +3,7 @@ use notra_core::NotraEngine;
 use notra_server::{build_router, AppState};
 use notra_storage_sqlite::SqliteStore;
 use notra_sync_neon::NeonTransportMode;
+use std::io::Write;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -19,6 +20,10 @@ struct Args {
     /// Host interface to bind
     #[arg(long, env = "NOTRA_HOST", default_value = "127.0.0.1")]
     host: String,
+
+    /// Fall back to an OS-assigned ephemeral port if the requested port is in use
+    #[arg(long, env = "NOTRA_FALLBACK_RANDOM_PORT", default_value_t = false)]
+    fallback_random_port: bool,
 
     /// Local SQLite database path
     #[arg(long, env = "NOTRA_DB_PATH", default_value = "./data/notra.db")]
@@ -112,10 +117,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Auto-discover web directory
     let web_dir = args.web_dir.or_else(|| {
-        let candidates = [
-            PathBuf::from("./web"),
-            PathBuf::from("/home/antigravity/notra/web"),
-        ];
+        let mut candidates = vec![PathBuf::from("./web")];
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(exe_dir) = exe.parent() {
+                candidates.push(exe_dir.join("../Resources/web"));
+                candidates.push(exe_dir.join("web"));
+            }
+        }
         candidates.into_iter().find(|p| p.join("index.html").exists())
     });
 
@@ -127,9 +135,51 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let app = build_router(state, web_dir);
     let addr: SocketAddr = format!("{}:{}", args.host, args.port).parse()?;
-    tracing::info!("Notra server listening on http://{addr}");
+    let listener = match tokio::net::TcpListener::bind(addr).await {
+        Ok(l) => l,
+        Err(e) if args.fallback_random_port && e.kind() == std::io::ErrorKind::AddrInUse => {
+            let fallback_addr: SocketAddr = format!("{}:0", args.host).parse()?;
+            tokio::net::TcpListener::bind(fallback_addr).await?
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let actual_addr = listener.local_addr()?;
+    let shutdown = shutdown_signal();
+    tracing::info!("Notra server listening on http://{actual_addr}");
+    println!("NOTRA_READY_URL=http://{actual_addr}");
+    let _ = std::io::stdout().flush();
 
-    let listener = tokio::net::TcpListener::bind(addr).await?;
-    axum::serve(listener, app).await?;
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown)
+        .await?;
     Ok(())
+}
+
+fn shutdown_signal() -> impl std::future::Future<Output = ()> + Send {
+    #[cfg(unix)]
+    let sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+
+    async move {
+        let ctrl_c = async {
+            let _ = tokio::signal::ctrl_c().await;
+        };
+
+        #[cfg(unix)]
+        let terminate = async move {
+            match sigterm {
+                Some(mut sig) => {
+                    sig.recv().await;
+                }
+                None => std::future::pending::<()>().await,
+            }
+        };
+
+        #[cfg(not(unix))]
+        let terminate = std::future::pending::<()>();
+
+        tokio::select! {
+            _ = ctrl_c => {},
+            _ = terminate => {},
+        }
+    }
 }
