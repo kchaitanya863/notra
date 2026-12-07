@@ -1120,10 +1120,14 @@ name = "notra-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "axum",
  "clap",
  "notra-core",
+ "notra-server",
  "notra-storage-sqlite",
  "notra-sync-neon",
+ "reqwest",
+ "serde",
  "serde_json",
  "tokio",
 ]

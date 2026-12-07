@@ -77,14 +77,36 @@ cargo run -p notra-server
 ```
 Open `http://localhost:3030`. You can also paste your Neon DB connection string directly inside **Sync & Neon DB** in the UI!
 
-### 2. Use the CLI
+### 2. Agent-First CLI & MCP Server (`notra`)
+`notra` works both offline against local SQLite WAL (`--db`, auto-detecting `./data/notra.db` or macOS `~/Library/Application Support/Notra/notra.db`) and live against `notra-server` / `Notra.app` (`--live` or `--server <url>`). Pass `--json` (`-j`) for deterministic JSON output:
+
 ```bash
-cargo run -p notra-cli -- init
-cargo run -p notra-cli -- list
-cargo run -p notra-cli -- new-page "Weekly Notes" --icon "🗒️"
-cargo run -p notra-cli -- search "Neon"
-NEON_DATABASE_URL="postgresql://..." cargo run -p notra-cli -- sync
+# Workspace & page discovery
+notra --json workspace ls
+notra --json page ls --tree
+notra --json search "Neon"
+
+# Read, create & patch pages as Markdown
+notra page get "Product Roadmap"
+notra --json page create "Agent Spec" --icon "🤖" --markdown $'## Plan\n- Ship MCP server'
+notra --json page edit-md "Agent Spec" --replace-old "Ship MCP server" --replace-new "Ship MCP & CLI"
+
+# Schema-aware relational database mutations
+notra --json db schema "Q4 Launch Milestones"
+notra --json db row-add "Q4 Launch Milestones" -p Name="MCP Integration" -p Status="In progress" -p Points=5
+
+# Self-documenting raw RPC escape hatch (all 49 NotraCommands)
+notra api ls
+notra --json api call sync_status
+
+# Start built-in Model Context Protocol (MCP) stdio server or generate client config
+notra mcp
+notra mcp config --client claude    # or --client cursor
+
+# Print bundled Agent Skill instructions
+notra skill
 ```
+See [`skills/notra-cli/SKILL.md`](skills/notra-cli/SKILL.md) for the full agent playbook.
 
 ### 3. Build Native Apps (macOS / iOS / Android / C / Tauri)
 Build the shared & static native C-ABI library:

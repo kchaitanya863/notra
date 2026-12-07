@@ -3,6 +3,7 @@ use rusqlite::Connection;
 
 const SCHEMA_V1: &str = r#"
 PRAGMA journal_mode = WAL;
+PRAGMA busy_timeout = 5000;
 PRAGMA synchronous = NORMAL;
 PRAGMA foreign_keys = ON;
 
@@ -147,6 +148,8 @@ CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(
 "#;
 
 pub fn run_migrations(conn: &Connection) -> Result<()> {
+    conn.busy_timeout(std::time::Duration::from_millis(5000))
+        .map_err(|e| NotraError::Storage(format!("SQLite busy_timeout failed: {e}")))?;
     conn.execute_batch(SCHEMA_V1)
         .map_err(|e| NotraError::Storage(format!("SQLite migration failed: {e}")))?;
     Ok(())

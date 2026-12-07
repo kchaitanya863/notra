@@ -9,6 +9,7 @@ APP_BUNDLE="$DIST_DIR/$APP_NAME"
 
 UNIVERSAL=false
 INSTALL_APP=false
+INSTALL_CLI=false
 OPEN_APP=false
 CREATE_DMG=true
 
@@ -16,14 +17,15 @@ usage() {
   cat <<'EOF'
 Usage: ./macos/build_macos.sh [options]
 
-Builds a native macOS Notra.app bundle (AppKit + WKWebView + embedded notra-server).
+Builds a native macOS Notra.app bundle (AppKit + WKWebView + embedded notra-server + notra CLI/MCP).
 
 Options:
-  --universal   Build a universal binary (Apple Silicon arm64 + Intel x86_64)
-  --install     Copy Notra.app to /Applications/Notra.app
-  --open        Launch Notra.app after building
-  --no-dmg      Skip creating the distributable .dmg disk image
-  -h, --help    Show this help message
+  --universal     Build a universal binary (Apple Silicon arm64 + Intel x86_64)
+  --install       Copy Notra.app to /Applications/Notra.app
+  --install-cli   Symlink bundled `notra` CLI/MCP binary into ~/.local/bin/notra
+  --open          Launch Notra.app after building
+  --no-dmg        Skip creating the distributable .dmg disk image
+  -h, --help      Show this help message
 EOF
 }
 
@@ -35,6 +37,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --install)
       INSTALL_APP=true
+      shift
+      ;;
+    --install-cli)
+      INSTALL_CLI=true
       shift
       ;;
     --open)
@@ -102,15 +108,21 @@ if [[ "$UNIVERSAL" == true ]]; then
   echo "==> Ensuring Rust targets (aarch64-apple-darwin, x86_64-apple-darwin)..."
   rustup target add aarch64-apple-darwin x86_64-apple-darwin
 
-  echo "==> Building notra-server (arm64 + x86_64 release)..."
-  cargo build --release -p notra-server --target aarch64-apple-darwin
-  cargo build --release -p notra-server --target x86_64-apple-darwin
+  echo "==> Building notra-server + notra CLI (arm64 + x86_64 release)..."
+  cargo build --release -p notra-server -p notra-cli --target aarch64-apple-darwin
+  cargo build --release -p notra-server -p notra-cli --target x86_64-apple-darwin
 
   SERVER_BIN="$TMP_WORK/notra-server"
   lipo -create \
     "$REPO_ROOT/target/aarch64-apple-darwin/release/notra-server" \
     "$REPO_ROOT/target/x86_64-apple-darwin/release/notra-server" \
     -output "$SERVER_BIN"
+
+  CLI_BIN="$TMP_WORK/notra"
+  lipo -create \
+    "$REPO_ROOT/target/aarch64-apple-darwin/release/notra" \
+    "$REPO_ROOT/target/x86_64-apple-darwin/release/notra" \
+    -output "$CLI_BIN"
 
   echo "==> Compiling Notra Swift launcher (arm64 + x86_64)..."
   swiftc -O -swift-version 5 \
@@ -144,9 +156,10 @@ else
     exit 1
   fi
 
-  echo "==> Building notra-server ($HOST_ARCH release)..."
-  cargo build --release -p notra-server
+  echo "==> Building notra-server + notra CLI ($HOST_ARCH release)..."
+  cargo build --release -p notra-server -p notra-cli
   SERVER_BIN="$REPO_ROOT/target/release/notra-server"
+  CLI_BIN="$REPO_ROOT/target/release/notra"
 
   echo "==> Compiling Notra Swift launcher ($SWIFT_TARGET)..."
   LAUNCHER_BIN="$TMP_WORK/Notra"
@@ -172,7 +185,11 @@ mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 
 cp "$LAUNCHER_BIN" "$APP_BUNDLE/Contents/MacOS/Notra"
 cp "$SERVER_BIN" "$APP_BUNDLE/Contents/MacOS/notra-server"
-chmod +x "$APP_BUNDLE/Contents/MacOS/Notra" "$APP_BUNDLE/Contents/MacOS/notra-server"
+cp "$CLI_BIN" "$APP_BUNDLE/Contents/MacOS/notra"
+chmod +x \
+  "$APP_BUNDLE/Contents/MacOS/Notra" \
+  "$APP_BUNDLE/Contents/MacOS/notra-server" \
+  "$APP_BUNDLE/Contents/MacOS/notra"
 
 cp "$SCRIPT_DIR/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
 printf 'APPL????' > "$APP_BUNDLE/Contents/PkgInfo"
@@ -207,9 +224,23 @@ if [[ "$INSTALL_APP" == true ]]; then
   FINAL_APP="/Applications/$APP_NAME"
 fi
 
+if [[ "$INSTALL_CLI" == true ]]; then
+  LOCAL_BIN="$HOME/.local/bin"
+  mkdir -p "$LOCAL_BIN"
+  ln -sf "$FINAL_APP/Contents/MacOS/notra" "$LOCAL_BIN/notra"
+  echo "==> Installed CLI/MCP symlink at $LOCAL_BIN/notra"
+  case ":$PATH:" in
+    *":$LOCAL_BIN:"*) ;;
+    *)
+      echo "Note: add $LOCAL_BIN to your PATH (e.g. export PATH=\"\$HOME/.local/bin:\$PATH\")."
+      ;;
+  esac
+fi
+
 echo ""
 echo "Build complete:"
 echo "  App bundle: $FINAL_APP"
+echo "  CLI / MCP:  $FINAL_APP/Contents/MacOS/notra"
 if [[ "$CREATE_DMG" == true ]]; then
   echo "  Disk image: $DMG_PATH"
 fi
