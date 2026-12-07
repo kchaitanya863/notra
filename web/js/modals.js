@@ -344,21 +344,76 @@ export async function openGraphModal(callbacks) {
     const nodes = graph.nodes || [];
     const edges = graph.edges || [];
 
-    // Arrange nodes cleanly in concentric rings with generous margin for labels
+    // Arrange nodes in elliptical rings with collision avoidance for readable labels
     const roots = nodes.filter((n) => !n.parent_id && !n.is_database_row);
     const others = nodes.filter((n) => n.parent_id || n.is_database_row);
     const pos = new Map();
 
+    const clampNode = (p, label) => {
+      const marginX = Math.max(78, Math.ceil((label.length * 6.8 + 16) / 2));
+      p.x = Math.max(marginX, Math.min(w - marginX, p.x));
+      p.y = Math.max(34, Math.min(h - 38, p.y));
+    };
+
+    const placed = [];
     roots.forEach((n, i) => {
       const ang = (i / Math.max(1, roots.length)) * Math.PI * 2 - Math.PI / 2;
-      const r = roots.length === 1 ? 0 : 88;
-      pos.set(n.id, { x: cx + Math.cos(ang) * r, y: cy + Math.sin(ang) * r, node: n });
+      const rx = roots.length === 1 ? 0 : 120;
+      const ry = roots.length === 1 ? 0 : 78;
+      const fullTitle = n.title || 'Untitled';
+      const label = fullTitle.length > 18 ? `${fullTitle.slice(0, 17)}…` : fullTitle;
+      const item = { x: cx + Math.cos(ang) * rx, y: cy + Math.sin(ang) * ry, node: n, label, fullTitle };
+      clampNode(item, label);
+      pos.set(n.id, item);
+      placed.push(item);
     });
     others.forEach((n, i) => {
       const ang = (i / Math.max(1, others.length)) * Math.PI * 2 - Math.PI / 3;
-      const r = 165 + (i % 2) * 18;
-      pos.set(n.id, { x: cx + Math.cos(ang) * r, y: cy + Math.sin(ang) * r, node: n });
+      const rx = 290 + (i % 2) * 34;
+      const ry = 170 + (i % 2) * 20;
+      const fullTitle = n.title || 'Untitled';
+      const label = fullTitle.length > 18 ? `${fullTitle.slice(0, 17)}…` : fullTitle;
+      const item = { x: cx + Math.cos(ang) * rx, y: cy + Math.sin(ang) * ry, node: n, label, fullTitle };
+      clampNode(item, label);
+      pos.set(n.id, item);
+      placed.push(item);
     });
+
+    // Repel overlapping label bounding boxes cleanly
+    const padX = 8;
+    const padY = 6;
+    const boxH = 24;
+    for (let iter = 0; iter < 6; iter++) {
+      for (let i = 0; i < placed.length; i++) {
+        for (let j = i + 1; j < placed.length; j++) {
+          const a = placed[i];
+          const b = placed[j];
+          const aw = Math.max(60, a.label.length * 6.8 + 12);
+          const bw = Math.max(60, b.label.length * 6.8 + 12);
+          const minDx = (aw + bw) / 2 + padX;
+          const minDy = boxH + padY;
+          const dx = b.x - a.x;
+          const dy = b.y - a.y;
+          const overlapX = minDx - Math.abs(dx);
+          const overlapY = minDy - Math.abs(dy);
+          if (overlapX > 0 && overlapY > 0) {
+            if (overlapX < overlapY) {
+              const shift = overlapX / 2 + 1;
+              const dir = dx >= 0 ? 1 : -1;
+              a.x -= dir * shift;
+              b.x += dir * shift;
+            } else {
+              const shift = overlapY / 2 + 1;
+              const dir = dy >= 0 ? 1 : -1;
+              a.y -= dir * shift;
+              b.y += dir * shift;
+            }
+            clampNode(a, a.label);
+            clampNode(b, b.label);
+          }
+        }
+      }
+    }
 
     const linesSvg = edges.map((e) => {
       const a = pos.get(e.source);
@@ -376,12 +431,12 @@ export async function openGraphModal(callbacks) {
       const rad = n.is_database_row ? 13 : 18;
       const fill = n.id === state.currentPageId ? 'var(--accent)' : 'var(--bg-elevated)';
       const stroke = n.id === state.currentPageId ? 'var(--accent)' : 'var(--border-strong)';
-      const label = (n.title || 'Untitled').slice(0, 22);
       return `
         <g class="graph-node-g" data-pid="${escapeHtml(n.id)}" style="cursor:pointer;">
+          <title>${escapeHtml(p.fullTitle)}</title>
           <circle cx="${p.x}" cy="${p.y}" r="${rad}" fill="${fill}" stroke="${stroke}" stroke-width="1.6" />
           <text x="${p.x}" y="${p.y + 4}" text-anchor="middle" font-size="12">${escapeHtml(n.icon || '📄')}</text>
-          <text x="${p.x}" y="${p.y + rad + 13}" text-anchor="middle" font-size="11" fill="var(--text-primary)" font-weight="500">${escapeHtml(label)}</text>
+          <text x="${p.x}" y="${p.y + rad + 13}" text-anchor="middle" font-size="11" fill="var(--text-primary)" font-weight="500">${escapeHtml(p.label)}</text>
         </g>
       `;
     }).join('');
@@ -534,9 +589,9 @@ export async function openHistoryDrawer(pageId, callbacks) {
   const snapshots = await dispatch('list_snapshots', { page_id: pageId });
   const body = document.getElementById('drawer-body');
   body.innerHTML = `
-    <div style="display:flex;gap:6px;margin-bottom:16px;">
-      <input id="snap-label-input" class="text-input" placeholder="Snapshot label (optional)…" />
-      <button class="btn btn-primary btn-sm" id="btn-take-snap">Save Version</button>
+    <div style="display:flex;align-items:center;gap:6px;margin-bottom:16px;">
+      <input id="snap-label-input" class="text-input" style="flex:1;min-width:0;" placeholder="Snapshot label (optional)…" />
+      <button class="btn btn-primary btn-sm" id="btn-take-snap" style="white-space:nowrap;flex-shrink:0;">Save Version</button>
     </div>
     <div id="snapshots-slot"></div>
   `;

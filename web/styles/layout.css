@@ -456,6 +456,8 @@
   color: var(--text-primary);
   font-size: 13px;
   font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   transition: background var(--transition-fast), border-color var(--transition-fast);
 }

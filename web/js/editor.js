@@ -150,17 +150,39 @@ export function renderPageBundle(bundle, callbacks) {
   if (document.activeElement !== titleEl) {
     titleEl.textContent = page.title || '';
   }
-  const saveTitle = debounce(async () => {
-    const nextTitle = titleEl.textContent.trim() || 'Untitled';
-    await dispatch('update_page', { page_id: page.id, patch: { title: nextTitle } });
+
+  const updateCurrentBreadcrumbTitle = (nextTitle) => {
+    page.title = nextTitle;
     document.title = `${nextTitle} — Notra`;
+    const crumbText = document.querySelector('#breadcrumbs .crumb-btn.current span:last-child');
+    if (crumbText) {
+      crumbText.textContent = nextTitle;
+    }
+  };
+
+  let lastSavedTitle = page.title || 'Untitled';
+  const persistTitle = async () => {
+    const nextTitle = titleEl.textContent.trim() || 'Untitled';
+    updateCurrentBreadcrumbTitle(nextTitle);
+    if (nextTitle === lastSavedTitle) return;
+    lastSavedTitle = nextTitle;
+    await dispatch('update_page', { page_id: page.id, patch: { title: nextTitle } });
     await callbacks.refreshWorkspace();
     callbacks.refreshSyncStatus?.();
-  }, 260);
-  titleEl.oninput = saveTitle;
+  };
+  const debouncedPersistTitle = debounce(persistTitle, 260);
+  titleEl.oninput = () => {
+    const nextTitle = titleEl.textContent.trim() || 'Untitled';
+    updateCurrentBreadcrumbTitle(nextTitle);
+    debouncedPersistTitle();
+  };
+  titleEl.onblur = () => {
+    persistTitle();
+  };
   titleEl.onkeydown = async (e) => {
     if (e.key === 'Enter') {
       e.preventDefault();
+      await persistTitle();
       if (blocks.length > 0) {
         focusBlock(blocks[0].id, false);
       } else {
@@ -434,6 +456,7 @@ function buildBlockElement(block, page, siblings, idx, numCounter, byParent, hea
     `;
     const ta = document.createElement('textarea');
     ta.className = 'code-editor';
+    ta.dataset.blockInputId = block.id;
     ta.value = spansToPlain(c.rich_text);
     ta.readOnly = locked;
     ta.spellcheck = false;
@@ -674,8 +697,10 @@ function createRichTextEditable(block, page, siblings, idx, locked, saveContent,
       closeMentionMenu();
     }
 
-    const spans = htmlToSpans(el);
-    saveContent({ ...block.content, rich_text: spans });
+    if (!(slashState && slashState.blockId === block.id)) {
+      const spans = htmlToSpans(el);
+      saveContent({ ...block.content, rich_text: spans });
+    }
   });
 
   el.addEventListener('keydown', async (e) => {
@@ -1008,7 +1033,7 @@ async function buildNewBlockContent(type, pageId, callbacks) {
     case 'bulleted_list': return { type: 'bulleted_list', rich_text: [], color: 'default' };
     case 'numbered_list': return { type: 'numbered_list', rich_text: [], color: 'default' };
     case 'todo': return { type: 'todo', rich_text: [], checked: false, color: 'default' };
-    case 'toggle': return { type: 'toggle', rich_text: [{ text: 'Toggle section', annotations: { bold: true } }], collapsed: false, color: 'default' };
+    case 'toggle': return { type: 'toggle', rich_text: [], collapsed: false, color: 'default' };
     case 'quote': return { type: 'quote', rich_text: [], color: 'default' };
     case 'callout': return { type: 'callout', rich_text: [], icon: '💡', color: 'gray_bg' };
     case 'code': return { type: 'code', rich_text: [], language: 'rust', caption: [] };
@@ -1468,6 +1493,11 @@ export function focusBlock(blockId, atEnd = true) {
   const el = document.querySelector(`[data-block-input-id="${blockId}"]`);
   if (!el) return;
   el.focus();
+  if (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) {
+    const pos = atEnd ? el.value.length : 0;
+    el.setSelectionRange(pos, pos);
+    return;
+  }
   const range = document.createRange();
   range.selectNodeContents(el);
   range.collapse(!atEnd);

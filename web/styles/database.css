@@ -34,22 +34,29 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
+  gap: 6px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.db-toolbar::-webkit-scrollbar {
+  display: none;
 }
 
 .db-view-tabs {
   display: flex;
   align-items: center;
   gap: 2px;
+  flex-shrink: 0;
 }
 
 .db-view-tab {
   border: none;
   background: transparent;
-  padding: 8px 11px;
+  padding: 8px 9px;
   font-size: 13px;
   font-weight: 500;
+  white-space: nowrap;
   color: var(--text-secondary);
   cursor: pointer;
   border-bottom: 2px solid transparent;
@@ -66,8 +73,10 @@
 .db-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   padding: 4px 0;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .db-filter-bar {
