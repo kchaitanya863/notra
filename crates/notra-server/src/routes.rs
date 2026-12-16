@@ -95,32 +95,15 @@ async fn local_requests_only(request: Request, next: Next) -> Response {
         .get(header::HOST)
         .and_then(|h| h.to_str().ok())
         .unwrap_or("");
-    let valid_host = host
-        .parse::<axum::http::uri::Authority>()
-        .ok()
-        .map(|authority| matches!(authority.host(), "127.0.0.1" | "localhost" | "[::1]"))
-        .unwrap_or(false);
-    let valid_origin = request
+    let origin = request
         .headers()
         .get(header::ORIGIN)
-        .map(|origin| {
-            origin
-                .to_str()
-                .ok()
-                .and_then(|s| url::Url::parse(s).ok())
-                .map(|origin| {
-                    origin.scheme() == "http"
-                        && origin[url::Position::BeforeHost..url::Position::AfterPort] == *host
-                })
-                .unwrap_or(false)
-        })
-        .unwrap_or(true);
-    let cross_site = request
+        .and_then(|h| h.to_str().ok());
+    let fetch_site = request
         .headers()
         .get("sec-fetch-site")
-        .and_then(|h| h.to_str().ok())
-        == Some("cross-site");
-    if !valid_host || !valid_origin || cross_site {
+        .and_then(|h| h.to_str().ok());
+    if !local_request_is_allowed(host, origin, fetch_site) {
         return (
             StatusCode::FORBIDDEN,
             "Only local, same-origin requests are allowed",
@@ -128,6 +111,25 @@ async fn local_requests_only(request: Request, next: Next) -> Response {
             .into_response();
     }
     next.run(request).await
+}
+
+fn local_request_is_allowed(host: &str, origin: Option<&str>, fetch_site: Option<&str>) -> bool {
+    let valid_host = host
+        .parse::<axum::http::uri::Authority>()
+        .ok()
+        .map(|authority| matches!(authority.host(), "127.0.0.1" | "localhost" | "[::1]"))
+        .unwrap_or(false);
+    let valid_origin = origin
+        .map(|value| {
+            url::Url::parse(value)
+                .map(|origin| {
+                    origin.scheme() == "http"
+                        && origin[url::Position::BeforeHost..url::Position::AfterPort] == *host
+                })
+                .unwrap_or(false)
+        })
+        .unwrap_or(true);
+    valid_host && valid_origin && fetch_site != Some("cross-site")
 }
 
 async fn export_backup_handler(State(state): State<Arc<AppState>>) -> Response {
@@ -289,4 +291,44 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
         }
     }
     send_task.abort();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::local_request_is_allowed;
+
+    #[test]
+    fn loopback_api_requires_local_host_and_same_origin() {
+        assert!(local_request_is_allowed(
+            "127.0.0.1:47291",
+            Some("http://127.0.0.1:47291"),
+            Some("same-origin")
+        ));
+        assert!(local_request_is_allowed(
+            "localhost:3030",
+            Some("http://localhost:3030"),
+            Some("same-site")
+        ));
+        assert!(local_request_is_allowed("127.0.0.1:3030", None, None));
+        assert!(!local_request_is_allowed(
+            "attacker.example",
+            Some("http://attacker.example"),
+            None
+        ));
+        assert!(!local_request_is_allowed(
+            "127.0.0.1:47291",
+            Some("https://127.0.0.1:47291"),
+            None
+        ));
+        assert!(!local_request_is_allowed(
+            "127.0.0.1:47291",
+            Some("http://attacker.example"),
+            None
+        ));
+        assert!(!local_request_is_allowed(
+            "127.0.0.1:47291",
+            None,
+            Some("cross-site")
+        ));
+    }
 }

@@ -7,6 +7,7 @@
   "permissions": [
     "core:default",
     "allow-save-backup",
+    "allow-choose-restore-backup",
     "allow-restore-backup",
     "allow-install-reminder-worker",
     "allow-uninstall-reminder-worker",

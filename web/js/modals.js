@@ -14,6 +14,7 @@ import {
   showToast,
   formatRelativeTime,
   debounce,
+  confirmDialog,
 } from './state.js';
 
 // =========================================================================
@@ -419,7 +420,7 @@ export async function openHistoryDrawer(pageId, callbacks) {
         <button class="btn btn-sm" data-restore="${escapeHtml(s.id)}">↩ Restore this version</button>
       `;
       card.querySelector('[data-restore]').onclick = async () => {
-        if (!confirm(`Restore page to "${s.label}"? A safety backup of the current state will be saved automatically.`)) return;
+        if (!await confirmDialog(`Restore page to "${s.label}"? A safety backup of the current state will be saved automatically.`)) return;
         await dispatch('restore_snapshot', { snapshot_id: s.id });
         showToast('Restored version snapshot', 'success');
         await callbacks.refreshWorkspace();

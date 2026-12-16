@@ -8,6 +8,7 @@ import {
   openPopover,
   closePopover,
   showToast,
+  promptDialog,
 } from './state.js';
 
 let draggedPageId = null;
@@ -192,7 +193,7 @@ export function openWorkspaceSwitcher(anchorEl, callbacks) {
     createBtn.innerHTML = `<span class="menu-item-icon">+</span><span>New workspace</span>`;
     createBtn.onclick = async () => {
       closePopover();
-      const name = prompt('Workspace name:');
+      const name = await promptDialog('Workspace name:');
       if (!name || !name.trim()) return;
       const ws = await dispatch('create_workspace', { name: name.trim(), icon: '🗂️', description: null });
       await dispatch('create_page', {

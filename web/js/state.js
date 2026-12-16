@@ -119,6 +119,76 @@ export function closeModal() {
   document.getElementById('modal-dialog').innerHTML = '';
 }
 
+function showDialog(message, { input = false, initialValue = '', title = 'Notra', confirmLabel = 'OK', secret = false, cancel = true } = {}) {
+  return new Promise((resolve) => {
+    const dialog = document.createElement('dialog');
+    dialog.className = 'app-dialog';
+    dialog.setAttribute('aria-labelledby', 'app-dialog-title');
+    const form = document.createElement('form');
+    form.method = 'dialog';
+    const heading = document.createElement('h2');
+    heading.id = 'app-dialog-title';
+    heading.textContent = title;
+    const description = document.createElement('p');
+    description.textContent = message;
+    form.append(heading, description);
+    let field;
+    if (input) {
+      field = document.createElement('input');
+      field.className = 'text-input';
+      field.type = secret ? 'password' : 'text';
+      field.autocomplete = secret ? 'new-password' : 'off';
+      field.value = initialValue;
+      field.setAttribute('aria-label', message);
+      form.appendChild(field);
+    }
+    const actions = document.createElement('div');
+    actions.className = 'app-dialog-actions';
+    if (cancel) {
+      const cancelButton = document.createElement('button');
+      cancelButton.type = 'button';
+      cancelButton.className = 'btn';
+      cancelButton.textContent = 'Cancel';
+      cancelButton.onclick = () => dialog.close('cancel');
+      actions.appendChild(cancelButton);
+    }
+    const ok = document.createElement('button');
+    ok.type = 'submit';
+    ok.className = 'btn btn-primary';
+    ok.textContent = confirmLabel;
+    actions.appendChild(ok);
+    form.appendChild(actions);
+    dialog.appendChild(form);
+    dialog.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') event.stopPropagation();
+    });
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      dialog.close('confirm');
+    });
+    dialog.addEventListener('close', () => {
+      const accepted = dialog.returnValue === 'confirm';
+      const value = input ? (accepted ? field.value : null) : accepted;
+      dialog.remove();
+      resolve(value);
+    }, { once: true });
+    document.body.appendChild(dialog);
+    dialog.showModal();
+    if (field) {
+      field.focus();
+      if (!secret) field.select();
+    } else {
+      ok.focus();
+    }
+  });
+}
+
+export const confirmDialog = (message, options) => showDialog(message, options);
+export const promptDialog = (message, initialValue = '', options = {}) =>
+  showDialog(message, { ...options, input: true, initialValue });
+export const messageDialog = (message, options = {}) =>
+  showDialog(message, { ...options, cancel: false });
+
 export function formatRelativeTime(iso) {
   if (!iso) return 'Never';
   const dt = new Date(iso);

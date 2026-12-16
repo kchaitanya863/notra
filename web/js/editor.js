@@ -14,6 +14,8 @@ import {
   openPopover,
   closePopover,
   showToast,
+  confirmDialog,
+  promptDialog,
 } from './state.js';
 
 const saveQueues = new Map();
@@ -53,7 +55,7 @@ export async function recoverEditorDrafts() {
     if (targets.has(target)) throw new Error('Multiple sessions have drafts for the same field. Review and recover them individually in Storage & Backups.');
     targets.add(target);
   }
-  if (!confirm(`Recover ${drafts.length} pending edits? This replaces the matching current fields. Cancel keeps the drafts for review in Storage & Backups.`)) return;
+  if (!await confirmDialog(`Recover ${drafts.length} pending edits? This replaces the matching current fields. Cancel keeps the drafts for review in Storage & Backups.`)) return;
   for (const draft of drafts) {
     await dispatchWithoutSaveFlush(draft.command.cmd, draft.command.args);
     draftJournal.remove(draft.key);
@@ -580,7 +582,7 @@ function buildBlockElement(block, page, siblings, idx, numCounter, byParent, hea
     eq.title = 'Click to edit equation';
     eq.onclick = async () => {
       if (locked) return;
-      const next = prompt('Edit block equation (LaTeX/Math expression):', c.expression || '');
+      const next = await promptDialog('Edit block equation (LaTeX/Math expression):', c.expression || '');
       if (next === null) return;
       await dispatch('update_block', { block_id: block.id, patch: { content: { type: 'equation', expression: next } } });
       await callbacks.reloadCurrentPage();
@@ -1141,7 +1143,7 @@ async function buildNewBlockContent(type, pageId, callbacks) {
     case 'table_of_contents': return { type: 'table_of_contents', color: 'default' };
     case 'column_list': return { type: 'column_list' };
     case 'image': {
-      const url = prompt('Paste image URL (or leave blank to upload a file):');
+      const url = await promptDialog('Paste image URL (or leave blank to upload a file):');
       if (url === null) return null;
       if (url.trim()) {
         return { type: 'image', url: url.trim(), blob_id: null, caption: [], width_percent: null };
@@ -1151,13 +1153,15 @@ async function buildNewBlockContent(type, pageId, callbacks) {
       return { type: 'image', url: uploaded.url, blob_id: uploaded.meta.id, caption: [{ text: uploaded.meta.filename, annotations: {} }], width_percent: null };
     }
     case 'bookmark': {
-      const url = prompt('Bookmark URL:', 'https://example.com');
+      const url = await promptDialog('Bookmark URL:', 'https://example.com');
       if (!url) return null;
-      const title = prompt('Bookmark Title (optional):', url) || url;
+      const title = await promptDialog('Bookmark Title (optional):', url) || url;
       return { type: 'bookmark', url, title, description: null, caption: [] };
     }
     case 'child_database': {
-      const title = prompt('Database name:', 'Untitled Database') || 'Untitled Database';
+      const enteredTitle = await promptDialog('Database name:', 'Untitled Database');
+      if (enteredTitle === null) return null;
+      const title = enteredTitle || 'Untitled Database';
       const db = await dispatch('create_database', {
         workspace_id: wsId,
         page_id: pageId,
@@ -1174,7 +1178,9 @@ async function buildNewBlockContent(type, pageId, callbacks) {
       return { type: 'child_database', database_id: db.id, title: db.title };
     }
     case 'child_page': {
-      const title = prompt('Sub-page title:', 'Untitled Subpage') || 'Untitled Subpage';
+      const enteredTitle = await promptDialog('Sub-page title:', 'Untitled Subpage');
+      if (enteredTitle === null) return null;
+      const title = enteredTitle || 'Untitled Subpage';
       const child = await dispatch('create_page', {
         workspace_id: wsId,
         parent_id: pageId,
@@ -1188,7 +1194,7 @@ async function buildNewBlockContent(type, pageId, callbacks) {
     }
     case 'synced_block': {
       const clip = localStorage.getItem('notra_synced_block_clipboard');
-      if (clip && confirm('Mirror the Synced Block you previously copied? (Cancel creates a new original Synced Block)')) {
+      if (clip && await confirmDialog('Mirror the Synced Block you previously copied? (Cancel creates a new original Synced Block)')) {
         return { type: 'synced_block', source_block_id: clip };
       }
       return { type: 'synced_block', source_block_id: null };
@@ -1375,7 +1381,7 @@ export function setupSelectionToolbar() {
     bar.style.top = `${Math.max(10, rect.top - 42)}px`;
   });
 
-  bar.addEventListener('mousedown', (e) => {
+  bar.addEventListener('mousedown', async (e) => {
     e.preventDefault();
     const btn = e.target.closest('button[data-fmt]');
     if (!btn) return;
@@ -1390,8 +1396,16 @@ export function setupSelectionToolbar() {
     } else if (fmt === 'highlight') {
       document.execCommand('hiliteColor', false, 'var(--tint-yellow-bg)');
     } else if (fmt === 'link') {
-      const url = prompt('Link URL:', 'https://');
-      if (url) document.execCommand('createLink', false, url);
+      const selection = window.getSelection();
+      const range = selection.rangeCount ? selection.getRangeAt(0).cloneRange() : null;
+      const editable = document.activeElement?.closest?.('.editable-text');
+      const url = await promptDialog('Link URL:', 'https://');
+      if (url && range) {
+        editable?.focus();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        document.execCommand('createLink', false, url);
+      }
     }
     // Trigger input event on active editable block to persist
     const active = document.activeElement?.closest?.('.editable-text');
@@ -1463,7 +1477,7 @@ export function openCoverPicker(anchorEl, page, callbacks) {
     };
     pop.querySelector('#cov-url').onclick = async () => {
       closePopover();
-      const url = prompt('Cover image URL:');
+      const url = await promptDialog('Cover image URL:');
       if (!url) return;
       await dispatch('update_page', {
         page_id: page.id,

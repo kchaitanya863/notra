@@ -1,9 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod encrypted_backup;
+
 use notra_core::{dispatch_command, NotraCommand, NotraEngine};
 use notra_server::{build_router, AppState};
 use notra_storage_sqlite::{desktop_db_path, SqliteStore};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::{Manager, State};
@@ -49,6 +51,7 @@ fn check_backup_path(path: &std::path::Path, database: &std::path::Path) -> Resu
 async fn save_backup(
     app: tauri::AppHandle,
     state: State<'_, DesktopState>,
+    password: Option<String>,
 ) -> Result<Option<String>, String> {
     let Some(file) = app
         .dialog()
@@ -66,6 +69,10 @@ async fn save_backup(
         .export_backup()
         .await
         .map_err(|e| e.to_string())?;
+    let bytes = match password {
+        Some(password) => encrypted_backup::encrypt(&bytes, password)?,
+        None => bytes,
+    };
     let parent = path.parent().ok_or("Choose a directory for the backup")?;
     let mut temporary = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
     temporary.write_all(&bytes).map_err(|e| e.to_string())?;
@@ -74,11 +81,14 @@ async fn save_backup(
     Ok(Some(path.to_string_lossy().to_string()))
 }
 
+#[derive(serde::Serialize)]
+struct SelectedBackup {
+    path: String,
+    encrypted: bool,
+}
+
 #[tauri::command]
-async fn restore_backup(
-    app: tauri::AppHandle,
-    state: State<'_, DesktopState>,
-) -> Result<Option<String>, String> {
+fn choose_restore_backup(app: tauri::AppHandle) -> Result<Option<SelectedBackup>, String> {
     let Some(file) = app
         .dialog()
         .file()
@@ -88,17 +98,57 @@ async fn restore_backup(
         return Ok(None);
     };
     let path = file.into_path().map_err(|e| e.to_string())?;
+    let mut prefix = Vec::new();
+    std::fs::File::open(&path)
+        .map_err(|e| e.to_string())?
+        .take(32)
+        .read_to_end(&mut prefix)
+        .map_err(|e| e.to_string())?;
+    Ok(Some(SelectedBackup {
+        path: path.to_string_lossy().to_string(),
+        encrypted: encrypted_backup::is_encrypted(&prefix)?,
+    }))
+}
+
+#[tauri::command]
+async fn restore_backup(
+    state: State<'_, DesktopState>,
+    path: String,
+    password: Option<String>,
+) -> Result<String, String> {
+    let path = PathBuf::from(path);
     check_backup_path(&path, &state.database)?;
-    if std::fs::metadata(&path).map_err(|e| e.to_string())?.len() > 512 * 1024 * 1024 {
+    if std::fs::metadata(&path).map_err(|e| e.to_string())?.len()
+        > encrypted_backup::MAX_BACKUP_SIZE as u64 + 1024 * 1024
+    {
         return Err("This backup exceeds the current 512 MiB restore limit".into());
     }
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .map_err(|e| e.to_string())?
+        .take(encrypted_backup::MAX_BACKUP_SIZE as u64 + 1024 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    let bytes = decode_backup(bytes, password)?;
     state
         .engine
         .restore_backup(&bytes)
         .await
-        .map(Some)
         .map_err(|e| e.to_string())
+}
+
+fn decode_backup(bytes: Vec<u8>, password: Option<String>) -> Result<Vec<u8>, String> {
+    if encrypted_backup::is_encrypted(&bytes)? {
+        encrypted_backup::decrypt(&bytes, password.ok_or("Enter the backup passphrase")?)
+    } else {
+        if password.is_some() {
+            return Err("The selected backup changed. Choose it again before restoring.".into());
+        }
+        if bytes.len() > encrypted_backup::MAX_BACKUP_SIZE {
+            return Err("This backup exceeds the current 512 MiB restore limit".into());
+        }
+        Ok(bytes)
+    }
 }
 
 #[tauri::command]
@@ -140,7 +190,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
-        .invoke_handler(tauri::generate_handler![save_backup,restore_backup,install_reminder_worker,uninstall_reminder_worker,test_notification,finish_close])
+        .invoke_handler(tauri::generate_handler![save_backup,choose_restore_backup,restore_backup,install_reminder_worker,uninstall_reminder_worker,test_notification,finish_close])
         .setup(|app| {
             let result:Result<(),Box<dyn std::error::Error>>=tauri::async_runtime::block_on(async {
                 let listener=tokio::net::TcpListener::bind("127.0.0.1:47291").await?;
@@ -203,5 +253,33 @@ mod tests {
             assert!(check_backup_path(&path, &database).is_err());
         }
         assert!(check_backup_path(&directory.path().join("separate.notra"), &database).is_ok());
+    }
+
+    #[tokio::test]
+    async fn encrypted_backup_restores_workspace_and_wrong_password_keeps_current_data() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Arc::new(SqliteStore::open(directory.path().join("workspace.db")).unwrap());
+        let engine = NotraEngine::new(store, None, None).await.unwrap();
+        let workspace = engine
+            .create_workspace("Original".into(), None, None)
+            .await
+            .unwrap();
+        let plaintext = engine.export_backup().await.unwrap();
+        let encrypted = encrypted_backup::encrypt(&plaintext, "backup passphrase".into()).unwrap();
+        assert!(!encrypted.windows(8).any(|window| window == b"Original"));
+        engine
+            .create_workspace("Current".into(), None, None)
+            .await
+            .unwrap();
+        assert!(decode_backup(encrypted.clone(), Some("incorrect".into())).is_err());
+        assert_eq!(engine.list_workspaces().await.unwrap().len(), 2);
+        let decoded = decode_backup(encrypted, Some("backup passphrase".into())).unwrap();
+        let recovery = engine.restore_backup(&decoded).await.unwrap();
+        assert!(std::path::Path::new(&recovery).exists());
+        let restored = engine.list_workspaces().await.unwrap();
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].id, workspace.id);
+        assert_eq!(decode_backup(plaintext.clone(), None).unwrap(), plaintext);
+        assert!(decode_backup(plaintext, Some("unexpected".into())).is_err());
     }
 }

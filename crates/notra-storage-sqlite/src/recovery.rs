@@ -620,3 +620,75 @@ fn models<T: serde::de::DeserializeOwned>(conn: &Connection, table: &str) -> Res
         .map(|s| serde_json::from_str(&s).map_err(Into::into))
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::SqliteStore;
+    use notra_core::{LocalStore, NotraEngine};
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn rejected_backups_leave_the_live_workspace_unchanged() {
+        let directory = tempfile::tempdir().unwrap();
+        let database = directory.path().join("live.db");
+        let store = Arc::new(SqliteStore::open(&database).unwrap());
+        let engine = NotraEngine::new(store.clone(), None, None).await.unwrap();
+        let workspace = engine
+            .create_workspace("Retained workspace".into(), None, None)
+            .await
+            .unwrap();
+
+        assert!(store.restore_backup(b"not a SQLite backup").is_err());
+        let invalid = tempfile::NamedTempFile::new_in(directory.path()).unwrap();
+        let invalid_connection = Connection::open(invalid.path()).unwrap();
+        invalid_connection
+            .execute_batch("PRAGMA application_id=0x4E545241; PRAGMA user_version=99;")
+            .unwrap();
+        drop(invalid_connection);
+        assert!(store
+            .restore_backup(&std::fs::read(invalid.path()).unwrap())
+            .is_err());
+
+        let retained = store.get_workspace(&workspace.id).await.unwrap().unwrap();
+        assert_eq!(retained.name, "Retained workspace");
+        let recovery_files = std::fs::read_dir(directory.path())
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("notra-before-restore-")
+            })
+            .count();
+        assert_eq!(recovery_files, 0);
+    }
+
+    #[tokio::test]
+    async fn backup_restore_preserves_multi_megabyte_attachments() {
+        let source_directory = tempfile::tempdir().unwrap();
+        let source = Arc::new(SqliteStore::open_in_memory().unwrap());
+        let engine = NotraEngine::new(source.clone(), None, None).await.unwrap();
+        let workspace = engine
+            .create_workspace("Attachment workspace".into(), None, None)
+            .await
+            .unwrap();
+        let content = vec![0xA5; 8 * 1024 * 1024];
+        let blob = engine
+            .put_blob(
+                &workspace.id,
+                "large.bin".into(),
+                "application/octet-stream".into(),
+                content.clone(),
+            )
+            .await
+            .unwrap();
+        let backup = source.export_backup().unwrap();
+
+        let restored = SqliteStore::open(source_directory.path().join("restored.db")).unwrap();
+        restored.restore_backup(&backup).unwrap();
+        let (_, actual) = restored.get_blob(&blob.id).await.unwrap().unwrap();
+        assert_eq!(actual, content);
+    }
+}

@@ -411,4 +411,34 @@ mod tests {
             0
         );
     }
+
+    #[test]
+    fn failed_legacy_migration_rolls_back_schema_and_version_changes() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch("CREATE TABLE workspaces (unexpected TEXT);")
+            .unwrap();
+
+        assert!(run_migrations(&connection).is_err());
+        assert_eq!(
+            connection
+                .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            connection
+                .query_row("PRAGMA application_id", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        let created: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='local_meta')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(!created);
+    }
 }

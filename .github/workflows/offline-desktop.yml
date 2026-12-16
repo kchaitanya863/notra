@@ -17,6 +17,13 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Fetch by advertised ref: GitHub's git transport rejects this repo's
+          # 64-character SHA-256 object IDs when checkout fetches a raw SHA.
+          ref: ${{ github.ref }}
+      - name: Verify the requested revision was checked out
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -27,3 +34,9 @@ jobs:
       - run: npm run test:frontend
       - run: cargo test --workspace --locked
       - run: npm run desktop:build
+      - run: node scripts/package-checksums.mjs target/release/bundle
+      - uses: actions/upload-artifact@v4
+        with:
+          name: notra-desktop-${{ matrix.os }}
+          path: target/release/bundle/
+          if-no-files-found: error

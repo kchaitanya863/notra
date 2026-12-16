@@ -1,10 +1,10 @@
 import { dispatch, dispatchWithoutSaveFlush } from './api.js';
 import { flushEditorSaves, listEditorDrafts, recoverEditorDrafts, recoverEditorDraft, discardEditorDraft } from './editor.js';
-import { state, openModal, escapeHtml, showToast } from './state.js';
+import { state, openModal, escapeHtml, showToast, confirmDialog, promptDialog, messageDialog } from './state.js';
 
 const local = (operation) => dispatch('local', { operation });
 const localRead = (operation) => dispatchWithoutSaveFlush('local', { operation });
-const nativeInvoke = (command) => window.__TAURI__.core.invoke(command);
+const nativeInvoke = (command, args) => window.__TAURI__.core.invoke(command, args);
 
 function download(blob, name) {
   const url = URL.createObjectURL(blob);
@@ -22,7 +22,7 @@ export async function openLocalSettings(callbacks) {
   let before = null;
   openModal('Local workspace', (body) => {
     const run = (action) => async () => {
-      try { await action(); } catch (error) { showToast(error.message, 'error'); }
+      try { await action(); } catch (error) { showToast(error instanceof Error ? error.message : String(error), 'error'); }
     };
     async function render() {
       body.innerHTML = `
@@ -39,10 +39,14 @@ export async function openLocalSettings(callbacks) {
         panel.innerHTML = `
           <p>Everything is saved on this computer. No account or internet connection is required.</p>
           <p>${status.versions} retained versions · ${(status.size_bytes / 1048576).toFixed(1)} MiB</p>
+          <p>History and attachments grow without automatic cleanup. Keep free disk space available and maintain a separate backup.</p>
           <p>Save a complete <code>.notra</code> backup anywhere on disk, including a OneDrive or iCloud folder.
           Cloud file copying is managed by your provider; it is not live multi-device editing.</p>
-          <p>Backups include all workspaces, attachments and history. They are not encrypted.
-          Webhook keys stay in the OS credential store; restored webhooks are disabled.</p>
+          <p>Backups include all workspaces, attachments and history. Webhook keys stay in the OS credential store; restored webhooks are disabled.</p>
+          ${window.__TAURI__ ? `<label><input type="checkbox" id="backup-encrypt" ${localStorage.getItem('notra_encrypt_backups') === 'false' ? '' : 'checked'}> Encrypt saved backups with a passphrase</label>
+          <p role="note"><strong>Device protection required:</strong> Notra encrypts exported backups only. The live workspace, drafts, temporary backup files and pre-restore safety copies are not encrypted by Notra. Enable BitLocker or Device Encryption on Windows, or FileVault on macOS, and use a protected device account.</p>
+          <p>Keep the backup passphrase safe: it cannot be recovered.</p>`
+          : '<p>Browser/server backups are not encrypted. Use the desktop app for encrypted backups.</p>'}
           <div style="display:flex;gap:8px;flex-wrap:wrap">
             <button class="btn btn-primary" id="backup-save">Save backup</button>
             <button class="btn" id="backup-open">Restore backup</button>
@@ -50,10 +54,24 @@ export async function openLocalSettings(callbacks) {
             <button class="btn" id="draft-export">Export pending edits</button>
             <button class="btn" id="save-retry">Retry pending saves</button>
           </div><div id="draft-list"></div>`;
+        const encryption = panel.querySelector('#backup-encrypt');
+        if (encryption) encryption.onchange = () => localStorage.setItem('notra_encrypt_backups', String(encryption.checked));
         panel.querySelector('#backup-save').onclick = run(async () => {
           await flushEditorSaves();
           if (window.__TAURI__) {
-            const result = await nativeInvoke('save_backup');
+            let password = null;
+            if (encryption.checked) {
+              password = await promptDialog('Choose a strong backup passphrase. If you lose it, this backup cannot be recovered.', '', { title: 'Encrypt backup', secret: true });
+              if (password === null) return;
+              if (!password) throw new Error('Enter a backup passphrase');
+              const confirmation = await promptDialog('Enter the backup passphrase again.', '', { title: 'Confirm passphrase', secret: true });
+              if (confirmation === null) return;
+              if (password !== confirmation) throw new Error('The passphrases do not match');
+            } else if (!await confirmDialog('Save an unencrypted backup? Anyone who can read the file can read its contents.')) {
+              return;
+            }
+            const result = await nativeInvoke('save_backup', { password });
+            password = null;
             if (result) showToast('Backup saved to disk', 'success');
           } else {
             const response = await fetch('/api/v1/backup');
@@ -62,12 +80,19 @@ export async function openLocalSettings(callbacks) {
           }
         });
         panel.querySelector('#backup-open').onclick = run(async () => {
-          if (!confirm('Replace ALL local workspaces with a backup? A recovery copy will be saved first. Pending edits from this database will not be replayed into the restored database.')) return;
+          if (!await confirmDialog('Replace ALL local workspaces with a backup? A recovery copy will be saved first. Pending edits from this database will not be replayed into the restored database.')) return;
           await flushEditorSaves();
           if (window.__TAURI__) {
-            const recovery = await nativeInvoke('restore_backup');
-            if (!recovery) return;
-            alert(`Restored. The previous database is preserved at:\n${recovery}`);
+            const selected = await nativeInvoke('choose_restore_backup');
+            if (!selected) return;
+            let password = null;
+            if (selected.encrypted) {
+              password = await promptDialog('Enter the passphrase for this backup.', '', { title: 'Unlock backup', secret: true });
+              if (password === null) return;
+            }
+            const recovery = await nativeInvoke('restore_backup', { path: selected.path, password });
+            password = null;
+            await messageDialog(`Restored. The previous database is preserved at:\n${recovery}`);
             location.reload();
           } else {
             const input = document.createElement('input');
@@ -82,7 +107,7 @@ export async function openLocalSettings(callbacks) {
               if (!response.ok) throw new Error(await response.text());
               const result = await response.json();
               if (!result.ok) throw new Error(result.error);
-              alert(`Restored. Recovery file:\n${result.data.recovery_file}`);
+              await messageDialog(`Restored. Recovery file:\n${result.data.recovery_file}`);
               location.reload();
             });
             input.click();
@@ -115,7 +140,7 @@ export async function openLocalSettings(callbacks) {
           recover.textContent = 'Recover this draft';
           recover.disabled = Boolean(draft.error);
           recover.onclick = run(async () => {
-            if (!confirm('Replace the matching current fields with this draft? Other session drafts will remain.')) return;
+            if (!await confirmDialog('Replace the matching current fields with this draft? Other session drafts will remain.')) return;
             await recoverEditorDraft(draft.key);
             await callbacks.refreshWorkspace();
             await callbacks.reloadCurrentPage();
@@ -125,7 +150,7 @@ export async function openLocalSettings(callbacks) {
           discard.className = 'btn';
           discard.textContent = 'Discard recovery copy';
           discard.onclick = run(async () => {
-            if (!confirm('Permanently discard this recovery copy? This does not undo current editor edits. Export it first if you need a copy.')) return;
+            if (!await confirmDialog('Permanently discard this recovery copy? This does not undo current editor edits. Export it first if you need a copy.')) return;
             discardEditorDraft(draft.key);
             await render();
           });
@@ -153,7 +178,7 @@ export async function openLocalSettings(callbacks) {
             preview.hidden = !preview.hidden;
           });
           card.querySelector('[data-action="restore"]').onclick = run(async () => {
-            if (!confirm(`Restore ${revision.entity_type} to version #${revision.id}? The current saved version remains in history.`)) return;
+            if (!await confirmDialog(`Restore ${revision.entity_type} to version #${revision.id}? The current saved version remains in history.`)) return;
             await local({ action: 'restore_revision', id: revision.id });
             await callbacks.refreshWorkspace();
             await callbacks.reloadCurrentPage();
@@ -161,7 +186,7 @@ export async function openLocalSettings(callbacks) {
             await render();
           });
           card.querySelector('[data-action="delete"]').onclick = run(async () => {
-            if (!confirm(`Permanently delete version #${revision.id}? This cannot be undone without a backup.`)) return;
+            if (!await confirmDialog(`Permanently delete version #${revision.id}? This cannot be undone without a backup.`)) return;
             await local({ action: 'delete_revision', id: revision.id });
             await render();
           });
@@ -242,7 +267,7 @@ export async function openLocalSettings(callbacks) {
           <button class="btn btn-primary" id="webhook-add">Enable new webhook</button><div id="webhook-list"></div>`;
         panel.querySelector('#webhook-add').onclick = run(async () => {
           const result = await local({ action: 'save_webhook', id: null, workspace_id: workspaceId, url: panel.querySelector('#webhook-url').value, enabled: true });
-          if (result.signing_secret) prompt('Store this signing secret at your receiving endpoint. It will not be shown again.', result.signing_secret);
+          if (result.signing_secret) await promptDialog('Store this signing secret at your receiving endpoint. It will not be shown again.', result.signing_secret);
           await render();
         });
         for (const hook of hooks) {
@@ -255,7 +280,7 @@ export async function openLocalSettings(callbacks) {
             <button class="btn" data-action="delete">Delete</button>`;
           card.querySelector('[data-action="toggle"]').onclick = run(async () => {
             const result = await local({ action: 'save_webhook', id: hook.id, workspace_id: workspaceId, url: hook.url, enabled: !hook.enabled });
-            if (result.signing_secret) prompt('Store this new signing secret at your receiving endpoint. It will not be shown again.', result.signing_secret);
+            if (result.signing_secret) await promptDialog('Store this new signing secret at your receiving endpoint. It will not be shown again.', result.signing_secret);
             await render();
           });
           card.querySelector('[data-action="retry"]').onclick = run(async () => { await local({ action: 'retry_webhook', id: hook.id }); await render(); });

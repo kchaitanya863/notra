@@ -2,6 +2,8 @@
 
 An offline-first notes and relational workspace for Windows and macOS, built with Rust, SQLite and Tauri. Your local database is authoritative. Editing, search, attachments, history and backups need neither an account nor an internet connection.
 
+Notra does not currently configure analytics or automatic crash/diagnostic uploads. For production release requirements, see the [desktop release gates](docs/RELEASE.md).
+
 Notra includes nested pages, rich-text and code blocks, tables, database views, typed properties, formulas, relations, backlinks, comments, templates, and Markdown/HTML import and export. The CLI, MCP server and native bindings share the Rust engine.
 
 ## Run and build
@@ -16,7 +18,7 @@ npm run desktop:build
 
 Windows packages include the offline WebView2 installer. Building/installing prerequisites can require downloads; the installed workspace does not require network access. macOS requires version 13 or newer. Install the application before enabling OS notifications or closed-app reminders.
 
-On Windows, the build produces `target\release\notra-desktop.exe` and installers in `target\release\bundle`. You can copy the app EXE to your Desktop and run it when WebView2 is already installed. GNU builds also require the generated `WebView2Loader.dll` beside the EXE; copy both files together. Notes stay in the local application-data directory, not beside the EXE. Use the installer to set up missing WebView2 components and OS notification integration.
+On Windows, the build produces `target\release\notra-desktop.exe` and installers in `target\release\bundle`. A standalone EXE is for personal testing, not distribution: it needs WebView2 installed, and GNU builds also require `WebView2Loader.dll` beside it. Use the bundled installer for normal installation and missing WebView2 setup. Notes stay in the local application-data directory, not beside the EXE.
 
 The icon master is the fully vector `crates/notra-desktop/icons/icon.svg`. Native multi-resolution ICO, ICNS and PNG assets are generated from it; Windows requires an ICO inside the EXE rather than an SVG.
 
@@ -39,9 +41,13 @@ Desktop database locations:
 
 Keep the **live database on local disk**, not in a OneDrive/iCloud synced folder. SQLite's WAL and shared-memory files are part of the live workspace; copying only `notra.db` while running is not a consistent backup.
 
-Use **Storage & Backups > Save backup** to choose a complete `.notra` file anywhere on disk, including a OneDrive or iCloud folder. Notra takes a SQLite-consistent snapshot including every workspace, attachment and retained version. Your provider handles uploads and file conflicts; there is no live cross-device merging. Backups are manual, unencrypted SQLite files: protect them like your notes and do not send them to untrusted services.
+Use **Storage & Backups > Save backup** to choose a complete `.notra` file anywhere on disk, including a OneDrive or iCloud folder. Notra takes a SQLite-consistent snapshot including every workspace, attachment and retained version. Your provider handles uploads and file conflicts; there is no live cross-device merging. Backups are manual.
 
-**Restore backup** replaces all workspaces, not just the selected one. Notra checks format, schema and integrity first and preserves a `notra-before-restore-*.notra` recovery file beside the live database. Invalid input leaves the live data unchanged. The desktop and HTTP restore paths currently accept up to **512 MiB**; the local CLI supports larger files subject to available memory. Webhooks are disabled and their delivery queues cleared in exported/restored files. Signing keys remain in the OS credential store.
+The desktop app defaults to **Encrypt saved backups**. Choose a strong passphrase and keep it safe: losing it makes the backup unrecoverable. Encrypted backups use the age passphrase format (scrypt work factor 18) and can be restored in the desktop app. Turning off the checkbox saves an unencrypted SQLite backup after confirmation. The option applies to desktop backups only; CLI and browser/server backup exports remain unencrypted. Existing backups are not changed. The desktop app blocks remote images so opening a page cannot silently contact an image host.
+
+**Device encryption is required for private workspaces.** Notra does not encrypt the live database, webview recovery drafts, temporary backup/restore files, exported drafts, pre-migration copies or pre-restore safety copies. Before storing private information, enable BitLocker or Windows Device Encryption and use a protected Windows account; on macOS, enable FileVault and use a protected macOS account. Notra does not currently detect or enforce these operating-system settings. Do not treat backup encryption as whole-workspace or at-rest encryption.
+
+**Restore backup** replaces all workspaces, not just the selected one. Notra checks format, schema and integrity first and preserves an **unencrypted** `notra-before-restore-*.notra` recovery file beside the live database, even when restoring an encrypted backup. Invalid input or an incorrect passphrase leaves the live data unchanged. The desktop and HTTP restore paths currently accept up to **512 MiB** of workspace data; the local CLI supports larger unencrypted files subject to available memory. Webhooks are disabled and their delivery queues cleared in exported/restored files. Signing keys remain in the OS credential store.
 
 Text autosaves are serialized and coalesced. Failed saves remain pending for retry; navigation and orderly desktop close flush outstanding edits. Pending text is also journaled locally for explicit recovery after restart. **Storage & Backups** lets you review, recover, export or discard drafts. Journaling can fail if webview storage is unavailable or full; Notra reports that error. A forced kill, disk failure or power loss before a draft/write reaches durable storage can still lose the newest keystrokes.
 
