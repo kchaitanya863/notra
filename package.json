@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test:frontend": "node --test web/tests",
+    "test:frontend": "node --test",
     "desktop:dev": "cd crates/notra-desktop && tauri dev",
     "desktop:build": "cd crates/notra-desktop && tauri build"
   },
