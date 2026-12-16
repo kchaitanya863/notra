@@ -738,7 +738,7 @@ final class AppDelegate: NSObject,
         ))
         appMenu.addItem(NSMenuItem.separator())
         appMenu.addItem(makeMenuItem(
-            title: "Sync & Neon DB…",
+            title: "Storage & Backups…",
             action: #selector(menuOpenSync),
             keyEquivalent: ",",
             target: self

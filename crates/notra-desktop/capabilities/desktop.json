@@ -1,0 +1,16 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "desktop",
+  "description": "Local Notra window only; no remote websites or third-party plugins",
+  "windows": ["main"],
+  "remote": { "urls": ["http://127.0.0.1:47291/*"] },
+  "permissions": [
+    "core:default",
+    "allow-save-backup",
+    "allow-restore-backup",
+    "allow-install-reminder-worker",
+    "allow-uninstall-reminder-worker",
+    "allow-test-notification",
+    "allow-finish-close"
+  ]
+}

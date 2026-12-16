@@ -156,9 +156,9 @@ pub fn builtin_templates() -> Vec<TemplateSpec> {
                                     vec![RichTextSpan::bold("Cons")],
                                 ],
                                 vec![
-                                    vec![RichTextSpan::plain("Local SQLite + Neon HLC Sync")],
-                                    vec![RichTextSpan::plain("Instant offline edits, SQL-queryable cloud")],
-                                    vec![RichTextSpan::plain("Requires conflict merge semantics")],
+                                    vec![RichTextSpan::plain("Local SQLite + file backups")],
+                                    vec![RichTextSpan::plain("Offline edits, retained history, portable backups")],
+                                    vec![RichTextSpan::plain("Backups do not merge concurrent devices")],
                                 ],
                             ],
                         },
@@ -285,13 +285,13 @@ pub fn builtin_templates() -> Vec<TemplateSpec> {
 }
 
 /// Seeds a welcoming, rich Notion workspace demonstrating blocks, nested pages,
-/// synced blocks, multi-view databases with formulas, backlinks, and offline+Neon sync.
+/// synced blocks, multi-view databases with formulas, backlinks, and local recovery.
 pub async fn seed_demo_workspace(engine: &NotraEngine) -> Result<Workspace> {
     let ws = engine
         .create_workspace(
             "Notra Workspace".into(),
             Some("🧭".into()),
-            Some("Offline-first Notion-style workspace in Rust with Neon DB cloud sync".into()),
+            Some("Offline-first workspace with local history and file backups".into()),
         )
         .await?;
 
@@ -310,14 +310,14 @@ pub async fn seed_demo_workspace(engine: &NotraEngine) -> Result<Workspace> {
                     rich_text: vec![
                         RichTextSpan::bold("One Rust Core, Every Platform: "),
                         RichTextSpan::plain(
-                            "notra-core exposes a generic LocalStore + CloudSyncTransport engine plus C-FFI bindings (Swift, Kotlin, Tauri, Web, CLI).",
+                            "notra-core exposes a generic LocalStore engine plus C-FFI bindings (Swift, Kotlin, Tauri, Web, CLI).",
                         ),
                     ],
                     icon: "⚡".into(),
                     color: NotionColor::BlueBg,
                 },
                 BlockContent::Heading2 {
-                    rich_text: vec![RichTextSpan::plain("Offline-First + Neon DB Sync")],
+                    rich_text: vec![RichTextSpan::plain("Offline-first storage and recovery")],
                     color: NotionColor::Default,
                     is_toggleable: false,
                     collapsed: false,
@@ -326,20 +326,20 @@ pub async fn seed_demo_workspace(engine: &NotraEngine) -> Result<Workspace> {
                     rich_text: vec![
                         RichTextSpan::plain("Every edit writes atomically to local "),
                         RichTextSpan::code("SQLite + FTS5"),
-                        RichTextSpan::plain(" and appends an HLC-stamped operation to "),
-                        RichTextSpan::code("sync_oplog"),
+                        RichTextSpan::plain(" and retains a complete entity version in "),
+                        RichTextSpan::code("history"),
                         RichTextSpan::plain(
-                            ". When online, operations push to Neon DB via either TLS PostgreSQL wire protocol or Neon's Serverless HTTP /sql driver.",
+                            ". Save a complete backup to disk; OneDrive or iCloud can copy that file without controlling your live workspace.",
                         ),
                     ],
                     color: NotionColor::Default,
                 },
                 BlockContent::Code {
                     rich_text: vec![RichTextSpan::plain(
-                        "// Connect to Neon DB from any native Rust / Swift / Kotlin app\nlet transport = NeonPostgresTransport::connect(&neon_url).await?;\nengine.set_transport(Some(Arc::new(transport)));\nlet report = engine.sync_now().await?;\nprintln!(\"Pushed {} ops, pulled {} ops\", report.pushed_ops, report.pulled_ops);",
+                        "// Create a consistent backup, including attachments and history\nlet backup = engine.export_backup().await?;\nstd::fs::write(\"workspace.notra\", backup)?;",
                     )],
                     language: "rust".into(),
-                    caption: vec![RichTextSpan::plain("Generic sync invocation shared across platforms")],
+                    caption: vec![RichTextSpan::plain("Local backup shared across platforms")],
                 },
                 BlockContent::Equation {
                     expression: r"\text{HLC}_{next} = \max(\text{wall\_ms}, \text{hlc}_{local}, \text{hlc}_{remote})".into(),
@@ -354,7 +354,9 @@ pub async fn seed_demo_workspace(engine: &NotraEngine) -> Result<Workspace> {
             workspace_id: ws.id.clone(),
             parent_id: None,
             title: "Getting Started with Notra".into(),
-            icon: Some(PageIcon::Emoji { emoji: "✨".into() }),
+            icon: Some(PageIcon::Emoji {
+                emoji: "✨".into()
+            }),
             cover: Some(PageCover::Gradient {
                 css: "linear-gradient(120deg, #f6ece3 0%, #e7eef7 52%, #e6f2ec 100%)".into(),
             }),
@@ -382,7 +384,7 @@ pub async fn seed_demo_workspace(engine: &NotraEngine) -> Result<Workspace> {
                 rich_text: vec![
                     RichTextSpan::bold("Welcome to Notra! "),
                     RichTextSpan::plain(
-                        "Type '/' on any line to insert blocks, select text for formatting, press Cmd+K to search offline, or open Sync Settings to connect your Neon DB.",
+                        "Type '/' on any line to insert blocks, select text for formatting, press Cmd+K to search offline, or open Storage & Backups for recovery.",
                     ),
                 ],
                 icon: "👋".into(),
@@ -410,7 +412,9 @@ pub async fn seed_demo_workspace(engine: &NotraEngine) -> Result<Workspace> {
             after_block_id: None,
             before_block_id: None,
             content: BlockContent::Heading2 {
-                rich_text: vec![RichTextSpan::plain("Everything Notion Does — Built in Rust")],
+                rich_text: vec![RichTextSpan::plain(
+                    "Everything Notion Does — Built in Rust",
+                )],
                 color: NotionColor::Default,
                 is_toggleable: false,
                 collapsed: false,
@@ -442,7 +446,7 @@ pub async fn seed_demo_workspace(engine: &NotraEngine) -> Result<Workspace> {
             before_block_id: None,
             content: BlockContent::Todo {
                 rich_text: vec![RichTextSpan::plain(
-                    "Toggle Offline Mode in the top bar, make edits, then reconnect & sync to Neon DB",
+                    "Make edits offline, then save a complete backup in Storage & Backups",
                 )],
                 checked: false,
                 color: NotionColor::Default,
@@ -541,7 +545,9 @@ pub async fn seed_demo_workspace(engine: &NotraEngine) -> Result<Workspace> {
             workspace_id: ws.id.clone(),
             parent_id: Some(welcome.id.clone()),
             title: "Product Roadmap".into(),
-            icon: Some(PageIcon::Emoji { emoji: "🗺️".into() }),
+            icon: Some(PageIcon::Emoji {
+                emoji: "🗺️".into()
+            }),
             cover: Some(PageCover::Gradient {
                 css: "linear-gradient(120deg, #e0f2fe 0%, #fef3c7 100%)".into(),
             }),
@@ -649,7 +655,7 @@ pub async fn seed_demo_workspace(engine: &NotraEngine) -> Result<Workspace> {
             "⚡",
         ),
         (
-            "Neon DB Multi-Device HLC Sync",
+            "Portable backups and automatic history",
             "Done",
             "High",
             vec!["Rust", "Sync"],
@@ -769,7 +775,11 @@ pub async fn seed_demo_workspace(engine: &NotraEngine) -> Result<Workspace> {
 
     // Add an initial version snapshot & comment on Welcome page
     let _ = engine
-        .create_snapshot(&welcome.id, Some("Initial workspace setup".into()), Some("Notra".into()))
+        .create_snapshot(
+            &welcome.id,
+            Some("Initial workspace setup".into()),
+            Some("Notra".into()),
+        )
         .await?;
     let _ = engine
         .add_comment(
@@ -777,7 +787,7 @@ pub async fn seed_demo_workspace(engine: &NotraEngine) -> Result<Workspace> {
             None,
             None,
             "Notra".into(),
-            "Tip: Try opening History or Sync Settings in the top-right bar!".into(),
+            "Tip: Try opening History or Storage & Backups in the top-right bar!".into(),
         )
         .await?;
 

@@ -5,12 +5,69 @@ use crate::model::{
 };
 use async_trait::async_trait;
 
+pub trait LocalTransaction: Send {
+    fn commit(&mut self) -> Result<()>;
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum LocalCommand {
+    Status,
+    History {
+        workspace_id: String,
+        before: Option<i64>,
+        limit: Option<usize>,
+    },
+    Revision {
+        id: i64,
+    },
+    RestoreRevision {
+        id: i64,
+    },
+    DeleteRevision {
+        id: i64,
+    },
+    ListReminders {
+        workspace_id: String,
+    },
+    SaveReminder {
+        id: Option<String>,
+        workspace_id: String,
+        page_id: Option<String>,
+        title: String,
+        due_at: String,
+        repeat_minutes: Option<u32>,
+    },
+    DeleteReminder {
+        id: String,
+    },
+    ListWebhooks {
+        workspace_id: String,
+    },
+    SaveWebhook {
+        id: Option<String>,
+        workspace_id: String,
+        url: String,
+        enabled: bool,
+    },
+    DeleteWebhook {
+        id: String,
+    },
+    RetryWebhook {
+        id: String,
+    },
+}
+
 /// Generic, platform-agnostic offline local storage trait.
 ///
 /// Implement this for SQLite (desktop/mobile/server), IndexedDB/OPFS (WASM web),
 /// or in-memory maps (testing) while reusing 100% of `NotraEngine` and `SyncEngine`.
 #[async_trait]
 pub trait LocalStore: Send + Sync {
+    fn begin_transaction(&self) -> Result<Box<dyn LocalTransaction>>;
+    fn local_command(&self, command: LocalCommand) -> Result<serde_json::Value>;
+    fn export_backup(&self) -> Result<Vec<u8>>;
+    fn restore_backup(&self, bytes: &[u8]) -> Result<String>;
     // --- Workspaces ---
     async fn upsert_workspace(&self, ws: &Workspace) -> Result<()>;
     async fn get_workspace(&self, id: &str) -> Result<Option<Workspace>>;
@@ -62,7 +119,8 @@ pub trait LocalStore: Send + Sync {
     async fn list_blobs(&self, workspace_id: &str) -> Result<Vec<BlobMeta>>;
 
     // --- Search & Backlinks ---
-    async fn search(&self, workspace_id: &str, query: &str, limit: usize) -> Result<Vec<SearchHit>>;
+    async fn search(&self, workspace_id: &str, query: &str, limit: usize)
+        -> Result<Vec<SearchHit>>;
     async fn find_backlinks(&self, page_id: &str) -> Result<Vec<BacklinkInfo>>;
 
     // --- Sync Outbox, Cursors & Conflict Audit ---
@@ -81,25 +139,20 @@ pub trait LocalStore: Send + Sync {
     async fn clear_conflicts(&self) -> Result<()>;
 }
 
-/// Generic cloud synchronization transport trait.
-///
-/// Implemented by `notra-sync-neon` for both:
-/// 1. Direct/Pooled PostgreSQL Wire Protocol (`NeonPostgresTransport`)
-/// 2. Neon Serverless HTTP SQL Driver (`NeonHttpTransport`)
-///
-/// Can also be implemented by a custom HTTP relay for thin clients.
+/// Legacy extension trait retained for source compatibility.
+/// No cloud transport is shipped or configured by the local-first applications.
 #[async_trait]
 pub trait CloudSyncTransport: Send + Sync {
     fn provider_name(&self) -> &'static str;
 
-    /// Idempotently creates/migrates all cloud schema tables in Neon DB.
+    /// Idempotently creates/migrates remote schema tables.
     async fn ensure_schema(&self) -> Result<()>;
 
     /// Verifies connectivity and returns a human-readable diagnostic string (e.g. Postgres version).
     async fn health_check(&self) -> Result<String>;
 
     /// Pushes local ops idempotently (`ON CONFLICT (op_id) DO NOTHING`), returning
-    /// `(op_id, server_seq)` pairs assigned by Neon DB.
+    /// `(op_id, server_seq)` pairs assigned by the transport.
     async fn push_ops(&self, ops: &[SyncOp]) -> Result<Vec<(String, i64)>>;
 
     /// Pulls incremental remote ops strictly newer than `since_server_seq`.
@@ -110,9 +163,9 @@ pub trait CloudSyncTransport: Send + Sync {
         limit: usize,
     ) -> Result<Vec<SyncOp>>;
 
-    /// Uploads a binary attachment/cover/image blob to Neon cloud storage.
+    /// Uploads a binary attachment through a legacy transport.
     async fn upload_blob(&self, meta: &BlobMeta, data: &[u8]) -> Result<()>;
 
-    /// Downloads a blob by ID from Neon cloud storage if missing locally.
+    /// Downloads a blob by ID through a legacy transport.
     async fn download_blob(&self, blob_id: &str) -> Result<Option<(BlobMeta, Vec<u8>)>>;
 }

@@ -1,5 +1,5 @@
-//! Offline-First Multi-Device Sync Engine using Hybrid Logical Clocks (HLC),
-//! Field-Level LWW Merge, Tombstones, and Monotonic Server Sequence Cursors.
+//! Legacy generic synchronization primitives retained for source compatibility.
+//! Not used by the local-first applications; no cloud transport ships with Notra.
 
 use crate::error::{NotraError, Result};
 use crate::hlc::{Hlc, HlcClock};
@@ -22,7 +22,7 @@ pub const META_LAST_SYNCED_HLC: &str = "last_synced_hlc";
 
 /// Perform one full bidirectional sync cycle:
 /// 1. Pull remote operations since `last_server_seq` and merge field-by-field via HLC LWW.
-/// 2. Push pending local outbox operations to Neon DB idempotently.
+/// 2. Push pending local outbox operations idempotently.
 /// 3. Pull any interleaved remote operations assigned between our push and cursor.
 /// 4. Persist updated `last_server_seq`, `last_hlc`, and `last_synced_at`.
 pub async fn run_sync_cycle(
@@ -34,7 +34,7 @@ pub async fn run_sync_cycle(
     let started = Instant::now();
     let mut report = SyncReport::default();
 
-    // Ensure remote Neon schema exists
+    // Ensure the legacy transport's schema exists.
     transport.ensure_schema().await?;
 
     let mut cursor: i64 = store
@@ -287,13 +287,8 @@ pub async fn apply_remote_op(
                     true
                 }
                 Some(local) => {
-                    let (merged, changed) = merge_comment(
-                        &local,
-                        &remote,
-                        local_device_id,
-                        sync_floor,
-                        &mut conflicts,
-                    );
+                    let (merged, changed) =
+                        merge_comment(&local, &remote, local_device_id, sync_floor, &mut conflicts);
                     if changed {
                         store.upsert_comment(&merged).await?;
                     }
@@ -729,7 +724,9 @@ mod tests {
         let mut dev_b = base_page.clone();
         let hlc_b = Hlc::new(2500, 0, "dev-b");
         dev_b.is_favorite = true;
-        dev_b.icon = Some(PageIcon::Emoji { emoji: "🚀".into() });
+        dev_b.icon = Some(PageIcon::Emoji {
+            emoji: "🚀".into()
+        });
         dev_b.field_hlcs.insert("is_favorite".into(), hlc_b.clone());
         dev_b.field_hlcs.insert("icon".into(), hlc_b.clone());
         dev_b.updated_hlc = hlc_b;
@@ -740,7 +737,12 @@ mod tests {
         assert!(changed);
         assert_eq!(merged.title, "Renamed on Laptop");
         assert!(merged.is_favorite);
-        assert_eq!(merged.icon, Some(PageIcon::Emoji { emoji: "🚀".into() }));
+        assert_eq!(
+            merged.icon,
+            Some(PageIcon::Emoji {
+                emoji: "🚀".into()
+            })
+        );
         assert!(
             conflicts.is_empty(),
             "disjoint edits should produce zero conflicts"

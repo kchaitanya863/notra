@@ -2,8 +2,8 @@ use crate::api_catalog::call_api_command;
 use crate::client::{build_block_content, resolve_default_db_path, NotraBackend};
 use notra_core::markdown::{parse_inline_markdown, parse_markdown_to_blocks};
 use notra_core::{
-    Block, BlockContent, CreateBlockInput, CreatePageInput, Database, FilterGroup, NotraCommand,
-    NotionColor, Page, PageIcon, PagePatch, SortRule,
+    Block, BlockContent, CreateBlockInput, CreatePageInput, Database, FilterGroup, NotionColor,
+    NotraCommand, Page, PageIcon, PagePatch, SortRule,
 };
 use serde_json::{json, Value};
 use std::path::Path;
@@ -111,7 +111,10 @@ async fn handle_jsonrpc_message(backend: &NotraBackend, req: Value) -> Option<Va
             let Some(name) = params.get("name").and_then(|v| v.as_str()) else {
                 return Some(jsonrpc_error(req_id, -32602, "Missing tool `name`"));
             };
-            let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            let args = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
             match dispatch_mcp_tool(backend, name, args).await {
                 Ok(text) => jsonrpc_ok(
                     req_id,
@@ -147,7 +150,10 @@ async fn handle_jsonrpc_message(backend: &NotraBackend, req: Value) -> Option<Va
             let Some(name) = params.get("name").and_then(|v| v.as_str()) else {
                 return Some(jsonrpc_error(req_id, -32602, "Missing prompt `name`"));
             };
-            let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            let args = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
             match get_mcp_prompt(backend, name, args).await {
                 Ok(res) => jsonrpc_ok(req_id, res),
                 Err(e) => jsonrpc_error(req_id, -32602, format!("Prompt error: {e}")),
@@ -315,10 +321,8 @@ async fn dispatch_mcp_tool(
                 _ => None,
             };
 
-            let has_patch = title.is_some()
-                || icon.is_some()
-                || is_favorite.is_some()
-                || parent_id.is_some();
+            let has_patch =
+                title.is_some() || icon.is_some() || is_favorite.is_some() || parent_id.is_some();
             let mut latest_page: Option<Value> = None;
             if has_patch {
                 latest_page = Some(
@@ -624,7 +628,9 @@ async fn dispatch_mcp_tool(
                         .dispatch_raw(NotraCommand::RestoreSnapshot { snapshot_id })
                         .await?
                 }
-                other => anyhow::bail!("Unknown snapshots action '{other}'. Use list|create|restore."),
+                other => {
+                    anyhow::bail!("Unknown snapshots action '{other}'. Use list|create|restore.")
+                }
             }
         }
         "notra_knowledge_graph" => {
@@ -636,17 +642,6 @@ async fn dispatch_mcp_tool(
                 .await?
         }
         "notra_sync_status" => backend.dispatch_raw(NotraCommand::SyncStatus).await?,
-        "notra_sync_now" => {
-            if let Some(offline) = args.get("offline_mode").and_then(|v| v.as_bool()) {
-                let status = backend
-                    .dispatch_raw(NotraCommand::SetOfflineMode { offline })
-                    .await?;
-                if offline {
-                    return Ok(serde_json::to_string_pretty(&status)?);
-                }
-            }
-            backend.dispatch_raw(NotraCommand::SyncNow).await?
-        }
         "notra_dispatch" => {
             let cmd = req_str(&args, "cmd")?;
             let inner_args = args.get("args").cloned();
@@ -1051,16 +1046,8 @@ fn mcp_tools() -> Vec<Value> {
         }),
         json!({
             "name": "notra_sync_status",
-            "description": "Get offline/online state, pending op-log count, conflicts count, and Neon DB status.",
+            "description": "Get local device status and optional network-delivery state.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
-        }),
-        json!({
-            "name": "notra_sync_now",
-            "description": "Toggle offline mode and/or run a bidirectional HLC sync with Neon DB.",
-            "inputSchema": {
-                "type": "object",
-                "properties": { "offline_mode": { "type": "boolean" } }
-            }
         }),
         json!({
             "name": "notra_dispatch",
@@ -1098,7 +1085,7 @@ pub fn print_mcp_config(
         args.push("--db".to_string());
         args.push(db_path.display().to_string());
     } else {
-        let resolved = resolve_default_db_path();
+        let resolved = resolve_default_db_path()?;
         args.push("--db".to_string());
         args.push(resolved.display().to_string());
     }

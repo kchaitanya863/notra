@@ -1,0 +1,28 @@
+[package]
+name = "notra-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Offline Windows and macOS desktop application for Notra"
+
+[[bin]]
+name = "notra-desktop"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+notra-core = { workspace = true }
+notra-storage-sqlite = { workspace = true }
+notra-server = { path = "../notra-server" }
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-single-instance = "2"
+tokio = { workspace = true }
+axum = { workspace = true }
+tempfile = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }

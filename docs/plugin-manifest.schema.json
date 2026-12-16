@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Proposed Notra plugin capabilities, API v1 (no runtime)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["api_version", "id", "name", "version", "permissions"],
+  "properties": {
+    "api_version": { "const": 1 },
+    "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$", "maxLength": 120 },
+    "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+    "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
+    "permissions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["commands", "events", "network_origins", "filesystem"],
+      "properties": {
+        "commands": {
+          "type": "array", "uniqueItems": true,
+          "items": { "enum": ["pages.read", "pages.write", "databases.read", "databases.write", "attachments.read", "attachments.write", "reminders.read", "reminders.write"] }
+        },
+        "events": {
+          "type": "array", "uniqueItems": true,
+          "items": { "enum": ["workspace.content.changed"] }
+        },
+        "network_origins": {
+          "type": "array", "uniqueItems": true, "maxItems": 20,
+          "items": { "type": "string", "format": "uri", "pattern": "^https://[^/@?#]+$", "maxLength": 500 }
+        },
+        "filesystem": { "enum": ["none", "user-selected-files"] }
+      }
+    }
+  }
+}

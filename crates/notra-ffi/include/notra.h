@@ -25,9 +25,9 @@ const char* notra_version(void);
 NotraHandle* notra_open(const char* db_path, const char* device_id);
 
 /**
- * Configures or clears the Neon DB cloud sync transport.
- * `neon_url`: PostgreSQL / Neon connection string (pass NULL or "" to disconnect).
- * `mode`: "postgres_wire" (default if NULL) or "neon_http_sql".
+ * Deprecated compatibility ABI. Cloud sync has been removed.
+ * A nonempty `neon_url` returns an explicit error. NULL or "" reads local status.
+ * `mode` is ignored. Prefer local workspace backups.
  * Returns a JSON NotraResponse string; caller must free with `notra_free_string`.
  */
 char* notra_configure_neon(
@@ -38,7 +38,7 @@ char* notra_configure_neon(
 
 /**
  * Dispatches any JSON-encoded `NotraCommand` (pages, blocks, databases, formulas,
- * search, templates, snapshots, comments, export/import, sync) and returns a
+ * search, templates, snapshots, comments, export/import, local settings) and returns a
  * JSON-encoded `NotraResponse`.
  * Caller must free the returned string with `notra_free_string`.
  */

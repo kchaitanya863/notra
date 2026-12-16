@@ -4,10 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Notra — Offline-First Notion Workspace in Rust</title>
-  <meta name="description" content="Notra is a fast, generic, offline-first Notion-style workspace built in Rust with SQLite FTS5 and Neon DB cloud sync." />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet" />
+  <meta name="description" content="Notra is a local-first workspace with automatic history, file backups and offline SQLite search." />
   <link rel="stylesheet" href="/styles/tokens.css" />
   <link rel="stylesheet" href="/styles/layout.css" />
   <link rel="stylesheet" href="/styles/editor.css" />
@@ -42,7 +39,7 @@
         </button>
         <button id="btn-open-sync" class="sidebar-item">
           <span class="item-icon sync-dot-icon"><span id="sidebar-sync-dot" class="status-dot dot-local"></span></span>
-          <span class="item-label">Sync &amp; Neon DB</span>
+          <span class="item-label">Storage &amp; Backups</span>
           <span id="sidebar-pending-badge" class="pill-count hidden">0</span>
         </button>
       </nav>
@@ -90,12 +87,12 @@
         </div>
 
         <div class="topbar-right">
-          <button id="btn-offline-toggle" class="status-chip" title="Toggle offline mode to test local SQLite queue and Neon DB sync">
+          <button id="btn-offline-toggle" class="status-chip" title="Pause optional outgoing webhook delivery. Editing always stays local.">
             <span class="chip-dot"></span>
-            <span id="offline-toggle-label">Online</span>
+            <span id="offline-toggle-label">Local</span>
           </button>
 
-          <button id="btn-sync-chip" class="status-chip" title="Sync status — click to sync or configure Neon DB">
+          <button id="btn-sync-chip" class="status-chip" title="Local storage, backups, history, reminders and webhooks">
             <span id="sync-chip-icon">☁</span>
             <span id="sync-chip-label">Local SQLite</span>
           </button>

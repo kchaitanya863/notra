@@ -18,7 +18,7 @@ use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
@@ -72,6 +72,7 @@ pub struct CreateDatabaseInput {
 }
 
 pub struct NotraEngine {
+    pub(crate) command_lock: tokio::sync::Mutex<()>,
     store: Arc<dyn LocalStore>,
     transport: RwLock<Option<Arc<dyn CloudSyncTransport>>>,
     clock: Arc<HlcClock>,
@@ -80,6 +81,35 @@ pub struct NotraEngine {
     sync_state: RwLock<SyncConnectionState>,
     last_error: RwLock<Option<String>>,
     event_tx: broadcast::Sender<NotraEvent>,
+    staged_events: Mutex<Option<Vec<NotraEvent>>>,
+}
+
+pub(crate) struct CommandEvents<'a> {
+    engine: &'a NotraEngine,
+    committed: bool,
+}
+
+impl CommandEvents<'_> {
+    pub(crate) fn commit(mut self) {
+        self.committed = true;
+    }
+}
+
+impl Drop for CommandEvents<'_> {
+    fn drop(&mut self) {
+        match self.engine.staged_events.lock() {
+            Ok(mut buffer) => {
+                if let Some(events) = buffer.take() {
+                    if self.committed {
+                        for event in events {
+                            let _ = self.engine.event_tx.send(event);
+                        }
+                    }
+                }
+            }
+            Err(error) => tracing::error!("Cannot finalize workspace events: {error}"),
+        }
+    }
 }
 
 impl NotraEngine {
@@ -119,6 +149,7 @@ impl NotraEngine {
         let (event_tx, _) = broadcast::channel(512);
 
         Ok(Self {
+            command_lock: tokio::sync::Mutex::new(()),
             store,
             transport: RwLock::new(transport),
             clock,
@@ -127,6 +158,7 @@ impl NotraEngine {
             sync_state: RwLock::new(initial_state),
             last_error: RwLock::new(None),
             event_tx,
+            staged_events: Mutex::new(None),
         })
     }
 
@@ -138,12 +170,51 @@ impl NotraEngine {
         &self.store
     }
 
+    pub async fn export_backup(&self) -> Result<Vec<u8>> {
+        let _lock = self.command_lock.lock().await;
+        self.store.export_backup()
+    }
+
+    pub async fn restore_backup(&self, bytes: &[u8]) -> Result<String> {
+        let _lock = self.command_lock.lock().await;
+        let recovery = self.store.restore_backup(bytes)?;
+        if let Some(value) = self.store.get_sync_meta(META_LAST_HLC).await? {
+            if let Some(hlc) = Hlc::parse_sortable(&value) {
+                self.clock.seed(&hlc);
+            }
+        }
+        Ok(recovery)
+    }
+
     pub fn subscribe(&self) -> broadcast::Receiver<NotraEvent> {
         self.event_tx.subscribe()
     }
 
     fn emit(&self, event: NotraEvent) {
+        match self.staged_events.lock() {
+            Ok(mut buffer) => {
+                if let Some(events) = buffer.as_mut() {
+                    events.push(event);
+                    return;
+                }
+            }
+            Err(error) => {
+                tracing::error!("Cannot publish workspace event: {error}");
+                return;
+            }
+        }
         let _ = self.event_tx.send(event);
+    }
+
+    pub(crate) fn stage_events(&self) -> Result<CommandEvents<'_>> {
+        let mut buffer = self.staged_events.lock().map_err(|error| {
+            NotraError::Internal(format!("Cannot stage workspace events: {error}"))
+        })?;
+        *buffer = Some(Vec::new());
+        Ok(CommandEvents {
+            engine: self,
+            committed: false,
+        })
     }
 
     async fn tick(&self) -> Hlc {
@@ -164,6 +235,9 @@ impl NotraEngine {
         hlc: Hlc,
         payload: serde_json::Value,
     ) -> Result<()> {
+        if self.transport.read().unwrap().is_none() {
+            return Ok(());
+        }
         let op = SyncOp {
             op_id: Uuid::new_v4().to_string(),
             server_seq: None,
@@ -464,11 +538,7 @@ impl NotraEngine {
 
     pub async fn update_page(&self, page_id: &str, patch: PagePatch) -> Result<Page> {
         let mut page = self.get_page(page_id).await?;
-        let unlocking = patch
-            .style
-            .as_ref()
-            .map(|s| !s.locked)
-            .unwrap_or(false);
+        let unlocking = patch.style.as_ref().map(|s| !s.locked).unwrap_or(false);
         if page.style.locked && !unlocking && patch.is_favorite.is_none() {
             return Err(NotraError::PageLocked(page.id));
         }
@@ -1041,14 +1111,14 @@ impl NotraEngine {
         property_updates: BTreeMap<String, PropertyValue>,
         position: Option<String>,
     ) -> Result<DatabaseRow> {
-        let mut row = self
-            .store
-            .get_database_row(row_id)
-            .await?
-            .ok_or_else(|| NotraError::NotFound {
-                entity: "database_row",
-                id: row_id.to_string(),
-            })?;
+        let mut row =
+            self.store
+                .get_database_row(row_id)
+                .await?
+                .ok_or_else(|| NotraError::NotFound {
+                    entity: "database_row",
+                    id: row_id.to_string(),
+                })?;
         let db = self.get_database(&row.database_id).await?;
         let hlc = self.tick().await;
 
@@ -1111,14 +1181,14 @@ impl NotraEngine {
     }
 
     pub async fn delete_database_row(&self, row_id: &str) -> Result<()> {
-        let mut row = self
-            .store
-            .get_database_row(row_id)
-            .await?
-            .ok_or_else(|| NotraError::NotFound {
-                entity: "database_row",
-                id: row_id.to_string(),
-            })?;
+        let mut row =
+            self.store
+                .get_database_row(row_id)
+                .await?
+                .ok_or_else(|| NotraError::NotFound {
+                    entity: "database_row",
+                    id: row_id.to_string(),
+                })?;
         let hlc = self.tick().await;
         row.deleted_at = Some(Utc::now());
         row.updated_at = Utc::now();
@@ -1223,14 +1293,14 @@ impl NotraEngine {
     }
 
     pub async fn resolve_comment(&self, comment_id: &str, resolved: bool) -> Result<Comment> {
-        let mut c = self
-            .store
-            .get_comment(comment_id)
-            .await?
-            .ok_or_else(|| NotraError::NotFound {
-                entity: "comment",
-                id: comment_id.to_string(),
-            })?;
+        let mut c =
+            self.store
+                .get_comment(comment_id)
+                .await?
+                .ok_or_else(|| NotraError::NotFound {
+                    entity: "comment",
+                    id: comment_id.to_string(),
+                })?;
         let hlc = self.tick().await;
         c.resolved = resolved;
         c.updated_at = Utc::now();
@@ -1254,14 +1324,14 @@ impl NotraEngine {
     }
 
     pub async fn delete_comment(&self, comment_id: &str) -> Result<()> {
-        let mut c = self
-            .store
-            .get_comment(comment_id)
-            .await?
-            .ok_or_else(|| NotraError::NotFound {
-                entity: "comment",
-                id: comment_id.to_string(),
-            })?;
+        let mut c =
+            self.store
+                .get_comment(comment_id)
+                .await?
+                .ok_or_else(|| NotraError::NotFound {
+                    entity: "comment",
+                    id: comment_id.to_string(),
+                })?;
         let hlc = self.tick().await;
         c.deleted_at = Some(Utc::now());
         c.updated_at = Utc::now();
@@ -1306,7 +1376,8 @@ impl NotraEngine {
             id: Uuid::new_v4().to_string(),
             workspace_id: page.workspace_id.clone(),
             page_id: page.id.clone(),
-            label: label.unwrap_or_else(|| format!("Snapshot {}", Utc::now().format("%b %d, %H:%M"))),
+            label: label
+                .unwrap_or_else(|| format!("Snapshot {}", Utc::now().format("%b %d, %H:%M"))),
             author: author.unwrap_or_else(|| "You".into()),
             page_data: page.clone(),
             blocks,
@@ -1330,24 +1401,27 @@ impl NotraEngine {
     }
 
     pub async fn restore_snapshot(&self, snapshot_id: &str) -> Result<PageBundle> {
-        let snap = self
-            .store
-            .get_snapshot(snapshot_id)
-            .await?
-            .ok_or_else(|| NotraError::NotFound {
-                entity: "snapshot",
-                id: snapshot_id.to_string(),
-            })?;
+        let snap =
+            self.store
+                .get_snapshot(snapshot_id)
+                .await?
+                .ok_or_else(|| NotraError::NotFound {
+                    entity: "snapshot",
+                    id: snapshot_id.to_string(),
+                })?;
 
         // Save safety snapshot of current state first
-        let _ = self
-            .create_snapshot(&snap.page_id, Some("Auto-backup before restore".into()), None)
-            .await;
+        self.create_snapshot(
+            &snap.page_id,
+            Some("Auto-backup before restore".into()),
+            None,
+        )
+        .await?;
 
         // Soft-delete existing blocks on page
         let current_blocks = self.list_blocks(&snap.page_id).await?;
         for b in current_blocks {
-            let _ = self.delete_block(&b.id).await;
+            self.delete_block(&b.id).await?;
         }
 
         // Restore page metadata
@@ -1370,7 +1444,13 @@ impl NotraEngine {
             restored.deleted_at = None;
             restored.updated_at = Utc::now();
             restored.updated_hlc = hlc.clone();
-            for f in ["page_id", "parent_block_id", "position", "content", "deleted_at"] {
+            for f in [
+                "page_id",
+                "parent_block_id",
+                "position",
+                "content",
+                "deleted_at",
+            ] {
                 restored.field_hlcs.insert(f.into(), hlc.clone());
             }
             self.store.upsert_block(&restored).await?;
@@ -1490,7 +1570,10 @@ impl NotraEngine {
 
     pub async fn get_knowledge_graph(&self, workspace_id: &str) -> Result<KnowledgeGraph> {
         let pages = self.list_pages(workspace_id, false).await?;
-        let blocks = self.store.list_all_blocks_for_workspace(workspace_id).await?;
+        let blocks = self
+            .store
+            .list_all_blocks_for_workspace(workspace_id)
+            .await?;
         let mut edges = Vec::new();
         let mut link_counts: HashMap<String, usize> = HashMap::new();
 
@@ -1565,7 +1648,7 @@ impl NotraEngine {
             parent_id,
             title: parsed_title.unwrap_or(fallback_title),
             icon: Some(PageIcon::Emoji {
-                emoji: "📝".into(),
+                emoji: "📝".into()
             }),
             cover: None,
             initial_blocks: Some(block_contents),
@@ -1576,7 +1659,10 @@ impl NotraEngine {
     pub async fn export_workspace_json(&self, workspace_id: &str) -> Result<serde_json::Value> {
         let workspace = self.get_workspace(workspace_id).await?;
         let pages = self.list_pages(workspace_id, false).await?;
-        let blocks = self.store.list_all_blocks_for_workspace(workspace_id).await?;
+        let blocks = self
+            .store
+            .list_all_blocks_for_workspace(workspace_id)
+            .await?;
         let databases = self.list_databases(workspace_id).await?;
         let mut all_rows = Vec::new();
         for db in &databases {
@@ -1605,6 +1691,8 @@ impl NotraEngine {
         mime_type: String,
         data: Vec<u8>,
     ) -> Result<BlobMeta> {
+        let _lock = self.command_lock.lock().await;
+        self.get_workspace(workspace_id).await?;
         let mut hasher = Sha256::new();
         hasher.update(&data);
         let sha256 = hex::encode(hasher.finalize());
@@ -1814,10 +1902,7 @@ fn compute_insert_position(
     generate_key_between(last, None)
 }
 
-fn blocks_to_template_specs(
-    blocks: &[Block],
-    parent_id: Option<&str>,
-) -> Vec<TemplateBlockSpec> {
+fn blocks_to_template_specs(blocks: &[Block], parent_id: Option<&str>) -> Vec<TemplateBlockSpec> {
     let mut matching: Vec<&Block> = blocks
         .iter()
         .filter(|b| b.parent_block_id.as_deref() == parent_id)
@@ -1938,7 +2023,12 @@ pub fn default_database_views(properties: &[PropertySchema]) -> Vec<DatabaseView
     let visible: Vec<String> = properties.iter().map(|p| p.id.clone()).collect();
     let group_prop = properties
         .iter()
-        .find(|p| matches!(p.property_type, PropertyType::Status { .. } | PropertyType::Select { .. }))
+        .find(|p| {
+            matches!(
+                p.property_type,
+                PropertyType::Status { .. } | PropertyType::Select { .. }
+            )
+        })
         .map(|p| p.id.clone());
     let date_prop = properties
         .iter()

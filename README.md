@@ -1,138 +1,88 @@
-# Notra — Offline-First Notion-Style Workspace in Rust + Neon DB
+# Notra
 
-Notra is a generic, platform-agnostic, offline-first Notion-style note-taking & relational database engine written in **Rust**, backed locally by **SQLite WAL + FTS5** and cloud-synced to **Neon DB (Serverless PostgreSQL)**.
+An offline-first notes and relational workspace for Windows and macOS, built with Rust, SQLite and Tauri. Your local database is authoritative. Editing, search, attachments, history and backups need neither an account nor an internet connection.
 
-Because 100% of business logic, rich-text block operations, formula/rollup evaluation, full-text search, and multi-device HLC sync live inside `notra-core`, you can build **native macOS/iOS (SwiftUI), Android (Kotlin/Jetpack Compose), Linux/Windows (Tauri/C++/GTK), CLI, and Web apps** on top of the exact same Rust core.
+Notra includes nested pages, rich-text and code blocks, tables, database views, typed properties, formulas, relations, backlinks, comments, templates, and Markdown/HTML import and export. The CLI, MCP server and native bindings share the Rust engine.
 
----
+## Run and build
 
-## Architecture Overview
+Install stable Rust, Node.js 22 or newer and the [Tauri platform prerequisites](https://v2.tauri.app/start/prerequisites/). Windows builds normally use MSVC and the Windows SDK; macOS builds require Xcode command-line tools.
 
 ```text
-┌───────────────────┐  ┌───────────────────┐  ┌───────────────┐  ┌──────────────┐
-│  Web SPA (Vanilla)│  │ Swift (macOS/iOS) │  │ Kotlin/Android│  │  Notra CLI   │
-│  + Axum Server    │  │  bindings/swift/  │  │ bindings/kt/  │  │  notra-cli   │
-└─────────┬─────────┘  └─────────┬─────────┘  └───────┬───────┘  └──────┬───────┘
-          │ HTTP/WS              │ C-ABI (notra.h)    │ JNA / C-ABI     │ Direct Rust
-          │              ┌───────┴────────────────────┴───────┐         │
-          │              │      notra-ffi (cdylib/staticlib)  │         │
-          │              └─────────────────┬──────────────────┘         │
-          └──────────────────────┬─────────┴────────────────────────────┘
-                                 ▼
-                  ┌──────────────────────────────┐
-                  │          notra-core          │
-                  │  • 24 Notion Block Types     │
-                  │  • Relational DB + Formulas  │
-                  │  • HLC + Field-Level LWW     │
-                  │  • Fractional Indexing       │
-                  │  • Synced Blocks & Backlinks │
-                  │  • Markdown/HTML/JSON I/O    │
-                  └──────┬───────────────┬───────┘
-                         │               │
-         ┌───────────────▼───────┐  ┌────▼──────────────────────────┐
-         │ notra-storage-sqlite  │  │       notra-sync-neon         │
-         │ • Offline SQLite WAL  │  │ • PostgreSQL Wire (rustls SNI)│
-         │ • FTS5 Full-Text      │  │ • Neon Serverless HTTP /sql   │
-         │ • Indexed Backlinks   │  │ • Auto-reconnect Scale-to-Zero│
-         │ • Local Outbox Op-Log │  │ • Materialized SQL Tables     │
-         └───────────────────────┘  └───────────────────────────────┘
+npm ci
+npm run desktop:dev
+npm run desktop:build
 ```
 
----
+Windows packages include the offline WebView2 installer. Building/installing prerequisites can require downloads; the installed workspace does not require network access. macOS requires version 13 or newer. Install the application before enabling OS notifications or closed-app reminders.
 
-## Key Features
+On Windows, the build produces `target\release\notra-desktop.exe` and installers in `target\release\bundle`. You can copy the app EXE to your Desktop and run it when WebView2 is already installed. GNU builds also require the generated `WebView2Loader.dll` beside the EXE; copy both files together. Notes stay in the local application-data directory, not beside the EXE. Use the installer to set up missing WebView2 components and OS notification integration.
 
-### Notion Block & Workspace Engine
-- **Workspaces & Infinite Nested Page Tree**: Favorites, drag-and-drop reparenting, breadcrumbs, Trash (soft-delete, restore, purge).
-- **Page Customization**: Emoji icons, curated gradients / external / locally-uploaded covers, Sans/Serif/Mono typography, Small Text, Full Width, Page Lock.
-- **24 Block Types**: Paragraph, Heading 1–3, Bulleted List, Numbered List, To-do Checklist, Collapsible Toggle (with nested children), Quote, Callout (icon + tint), Code Block (language selector + copy), Divider, Image (URL or local/Neon blob), Bookmark, LaTeX Equation, Simple Table, 2-Column Layout, Auto Table of Contents, Child Page, Inline Child Database, **Synced Blocks** (live mirrored across pages), File, Embed.
-- **Rich Editor UX**: `/` Slash Command Menu, `[[` Page Mentions (auto-creates Backlinks!), Markdown shortcuts (`# `, `## `, `- `, `1. `, `[] `, `> `, `---`, ```` ``` ````), floating Selection Formatting Toolbar, drag-and-drop block reordering with fractional indexing, `Tab`/`Shift+Tab` nesting.
-- **Multi-View Relational Databases**:
-  - **5 Views**: Table (inline edits + footer aggregations), Kanban Board (drag-and-drop across columns), Calendar (monthly grid + click day to add), Gallery, and List.
-  - **Rich Properties**: Title, Text, Number, Select, Multi-Select, Status, Date, Checkbox, URL, Email, Phone, Person, **Relation**, **Rollup** (`Count`, `Sum`, `Avg`, `Min`, `Max`, `PercentChecked`), **Formula** (real Rust recursive-descent evaluator: `prop()`, `if()`, `concat()`, `round()`, arithmetic & comparisons), Created/Updated Time.
-  - **Side Peek Drawer**: Every database row backs a full Notion page so clicking **OPEN** opens its properties + block notes in a slide-over drawer.
-- **Knowledge & Collaboration**: `Cmd+K` instant offline SQLite FTS5 search, Backlinks panel, Interactive SVG Knowledge Graph, Threaded Comments (Resolve/Delete), Version History Snapshots (1-click Restore), Built-in & Custom Templates, Markdown/HTML/JSON Import & Export.
+The icon master is the fully vector `crates/notra-desktop/icons/icon.svg`. Native multi-resolution ICO, ICNS and PNG assets are generated from it; Windows requires an ICO inside the EXE rather than an SVG.
 
-### Offline-First + Neon DB Cloud Sync
-- **100% Offline-First**: Every edit writes immediately to local SQLite WAL and queues an HLC-stamped `SyncOp` in `sync_oplog`.
-- **Two Neon DB Transports**:
-  1. `PostgresWire`: Pure-Rust `tokio-postgres` + `rustls` TLS 1.2/1.3 with SNI (auto-handles Neon `-pooler` endpoints, `channel_binding=require`, and scale-to-zero reconnects).
-  2. `NeonHttpSql`: Speaks Neon's official Serverless HTTP SQL endpoint (`POST https://<host>/sql` with `Neon-Connection-String`) — works over HTTPS port 443 for mobile apps and firewalled networks.
-- **Field-Level HLC LWW Merge**: Disjoint offline edits on two devices (e.g., laptop edits page title while iPhone stars the page or edits a different database cell) merge cleanly with **zero data loss**. True concurrent edits to the exact same field resolve deterministically and are recorded in the Conflict Audit Log.
-- **SQL-Queryable Neon Cloud Schema**: Syncing populates both `notra_ops` (delta log) AND materialized relational tables (`notra_pages`, `notra_blocks`, `notra_databases`, `notra_database_rows`, `notra_blobs`) directly queryable in the Neon SQL Editor.
+For browser-based local use:
 
----
-
-## Quick Start
-
-### 1. Run the Web App & Local Server
-```bash
-# Offline-only mode (uses local SQLite at ./data/notra.db):
-cargo run -p notra-server
-
-# Connected to Neon DB (PostgreSQL Wire or Neon HTTP SQL):
-NEON_DATABASE_URL="postgresql://user:pass@ep-xxx-pooler.us-east-2.aws.neon.tech/neondb?sslmode=require" \
-NEON_TRANSPORT_MODE="postgres_wire" \
+```text
 cargo run -p notra-server
 ```
-Open `http://localhost:3030`. You can also paste your Neon DB connection string directly inside **Sync & Neon DB** in the UI!
 
-### 2. Agent-First CLI & MCP Server (`notra`)
-`notra` works both offline against local SQLite WAL (`--db`, auto-detecting `./data/notra.db` or macOS `~/Library/Application Support/Notra/notra.db`) and live against `notra-server` / `Notra.app` (`--live` or `--server <url>`). Pass `--json` (`-j`) for deterministic JSON output:
+Open `http://127.0.0.1:3030`. The server binds only to loopback, rejects cross-origin API requests and embeds the frontend. Its default database is `data/notra.db`; use `--db-path` to select another local file. This is a local application, not a public multi-user web service. Other processes running as your login user are trusted.
 
-```bash
-# Workspace & page discovery
+## Your files and recovery
+
+Desktop database locations:
+
+| Platform | Live database |
+|---|---|
+| Windows | `%LOCALAPPDATA%\Notra\notra.db` |
+| macOS | `~/Library/Application Support/Notra/notra.db` |
+
+Keep the **live database on local disk**, not in a OneDrive/iCloud synced folder. SQLite's WAL and shared-memory files are part of the live workspace; copying only `notra.db` while running is not a consistent backup.
+
+Use **Storage & Backups > Save backup** to choose a complete `.notra` file anywhere on disk, including a OneDrive or iCloud folder. Notra takes a SQLite-consistent snapshot including every workspace, attachment and retained version. Your provider handles uploads and file conflicts; there is no live cross-device merging. Backups are manual, unencrypted SQLite files: protect them like your notes and do not send them to untrusted services.
+
+**Restore backup** replaces all workspaces, not just the selected one. Notra checks format, schema and integrity first and preserves a `notra-before-restore-*.notra` recovery file beside the live database. Invalid input leaves the live data unchanged. The desktop and HTTP restore paths currently accept up to **512 MiB**; the local CLI supports larger files subject to available memory. Webhooks are disabled and their delivery queues cleared in exported/restored files. Signing keys remain in the OS credential store.
+
+Text autosaves are serialized and coalesced. Failed saves remain pending for retry; navigation and orderly desktop close flush outstanding edits. Pending text is also journaled locally for explicit recovery after restart. **Storage & Backups** lets you review, recover, export or discard drafts. Journaling can fail if webview storage is unavailable or full; Notra reports that error. A forced kill, disk failure or power loss before a draft/write reaches durable storage can still lose the newest keystrokes.
+
+**History** retains entity versions indefinitely: pages, blocks, database schemas and rows, comments, manual snapshots, attachments and deletions. Restore a missing parent before a child. Restoring preserves the current entity as another revision. History is paginated, never automatically expired, and can grow substantially, especially with binary attachments. Deleting a version is explicit and permanent unless another backup contains it; it does not shrink the database file immediately.
+
+Existing local databases migrate in place with a `.pre-offline-*.db` safety copy first. The legacy macOS shell's database location is unchanged. **Neon sync has been removed. Remote-only Neon changes are not imported.** Old sync metadata is retained only where needed for compatibility; stored connection settings are removed and unused sync operations no longer accumulate. Pre-migration copies preserve the old database, including any old settings; keep them private.
+
+## Local reminders and optional webhooks
+
+In **Storage & Backups > Reminders**, create one-time or repeating reminders. Times are entered in local time and stored as absolute UTC instants; recurrence is a fixed interval, not a calendar/time-zone recurrence. The open app checks periodically. **Enable closed-app reminders** explicitly installs a per-user Windows scheduled task or macOS LaunchAgent, checking once a minute while logged in. Use **Disable closed-app reminders** to remove it. Moving/uninstalling the app requires disabling the helper or enabling it again at its new installed location.
+
+Use **Test notification** to check OS integration. On Windows, install the packaged desktop app first, then allow Notra in Windows notification settings. Sleep, shutdown, logout, disabled OS notifications and background restrictions can delay delivery. Missed reminders are reconciled on the next run; repeating reminders advance to the next future occurrence rather than flooding notifications. Errors and missed-delivery state are shown in settings. Delivery means the notification was submitted to the OS, not necessarily seen. A process crash between submission and acknowledgment can cause a duplicate. macOS script notifications may require permission for the system script notification sender.
+
+**Webhooks** are off until explicitly configured. HTTPS-only outgoing metadata events are durably queued in the same transaction as content, signed with an OS-keyring secret and retried with exponential backoff up to one hour. No redirect is followed. Delivery is at least once; receivers must deduplicate stable event IDs. Disabling a subscription pauses delivery; re-enabling resumes its queue. Restored backups never silently re-enable delivery. There is no inbound/public webhook server. See [architecture](docs/ARCHITECTURE.md) for the payload and signing contract.
+
+Plugins are **design only**, with no third-party execution or marketplace. See the [versioned capability proposal](docs/PLUGINS.md).
+
+## CLI, MCP and native bindings
+
+```text
+cargo build -p notra-cli
 notra --json workspace ls
 notra --json page ls --tree
-notra --json search "Neon"
-
-# Read, create & patch pages as Markdown
-notra page get "Product Roadmap"
-notra --json page create "Agent Spec" --icon "🤖" --markdown $'## Plan\n- Ship MCP server'
-notra --json page edit-md "Agent Spec" --replace-old "Ship MCP server" --replace-new "Ship MCP & CLI"
-
-# Schema-aware relational database mutations
-notra --json db schema "Q4 Launch Milestones"
-notra --json db row-add "Q4 Launch Milestones" -p Name="MCP Integration" -p Status="In progress" -p Points=5
-
-# Self-documenting raw RPC escape hatch (all 49 NotraCommands)
+notra --json search "Roadmap"
 notra api ls
-notra --json api call sync_status
-
-# Start built-in Model Context Protocol (MCP) stdio server or generate client config
+notra --json api call local --args "{\"operation\":{\"action\":\"status\"}}"
+notra backup save workspace.notra
+notra backup restore workspace.notra --yes
 notra mcp
-notra mcp config --client claude    # or --client cursor
-
-# Print bundled Agent Skill instructions
-notra skill
 ```
-See [`skills/notra-cli/SKILL.md`](skills/notra-cli/SKILL.md) for the full agent playbook.
 
-### 3. Build Native Apps (macOS / iOS / Android / C / Tauri)
-Build the shared & static native C-ABI library:
-```bash
-cargo build --release -p notra-ffi
+Use `--db` for an explicit local database. Use `--live` or `--server http://127.0.0.1:47291` to operate through the running desktop so UI subscribers see changes. Backup save refuses to overwrite an existing destination. Restore requires `--yes`. Shell quoting for JSON varies; `api call --args-file` avoids quoting differences.
+
+The [CLI skill](skills/notra-cli/SKILL.md) documents agent workflows. `notra-ffi` still provides Swift/Kotlin/C bindings; the old cloud-configuration ABI returns an explicit removal error. The legacy `macos/build_macos.sh` shell remains available, but Tauri is the cross-platform desktop.
+
+## Development checks
+
+```text
+cargo test --workspace --locked
+npm run test:frontend
+npm run desktop:build -- --no-bundle
 ```
-Outputs:
-- Header: [`crates/notra-ffi/include/notra.h`](crates/notra-ffi/include/notra.h)
-- Dynamic/Static Libraries: `target/release/libnotra_ffi.{so,dylib,a}`
-- Swift (macOS / iOS) wrapper: [`bindings/swift/NotraSDK.swift`](bindings/swift/NotraSDK.swift)
-- Kotlin (Android / JVM) wrapper: [`bindings/kotlin/NotraSDK.kt`](bindings/kotlin/NotraSDK.kt)
-- C Native Demo: [`examples/c_native_app/main.c`](examples/c_native_app/main.c)
 
-### 4. Native macOS Desktop App (`Notra.app`)
-Build, package (`dist/Notra.app` and `dist/Notra-macOS-<arch>.dmg`), install into `/Applications`, and launch locally on macOS 13+ (Apple Silicon or Intel):
-```bash
-git clone https://github.com/kchaitanya863/notra.git && cd notra && ./macos/build_macos.sh --install --open
-```
-Pass `--universal` for a fat `arm64` + `x86_64` build. Local SQLite data is stored at `~/Library/Application Support/Notra/notra.db` and embedded server logs at `~/Library/Logs/Notra/server.log`.
-
-### 5. Run All Tests (Including Real PostgreSQL / Neon Sync)
-```bash
-# Unit + SQLite FTS5 + Neon HTTP SQL + C-FFI + Multi-device sync tests:
-cargo test --workspace
-
-# Also run live PostgreSQL / Neon wire-protocol multi-device sync tests:
-TEST_POSTGRES_URL="postgres://notra:notra_secret@127.0.0.1:5439/neondb?sslmode=disable" \
-cargo test --workspace
-```
+The native CI matrix covers Windows and macOS builds. Native notification permission, installed-app behavior and closed-app delivery still need an interactive smoke check on each platform; compilation alone does not establish those OS behaviors.

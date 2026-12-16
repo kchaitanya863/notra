@@ -244,7 +244,7 @@ pub const API_COMMANDS: &[ApiCommandSpec] = &[
         cmd: "search",
         group: "search",
         summary: "Full-text FTS5 search across pages, blocks, and database rows",
-        args_example: r#"{"workspace_id":"<ws_id>","query":"Neon","limit":20}"#,
+        args_example: r#"{"workspace_id":"<ws_id>","query":"Roadmap","limit":20}"#,
     },
     ApiCommandSpec {
         cmd: "get_backlinks",
@@ -284,15 +284,15 @@ pub const API_COMMANDS: &[ApiCommandSpec] = &[
     },
     // Sync
     ApiCommandSpec {
-        cmd: "sync_status",
-        group: "sync",
-        summary: "Get local outbox & Neon cloud sync status",
-        args_example: "{}",
+        cmd: "local",
+        group: "local",
+        summary: "Local storage, automatic history, reminders and outgoing webhook settings",
+        args_example: r#"{"operation":{"action":"status"}}"#,
     },
     ApiCommandSpec {
-        cmd: "sync_now",
+        cmd: "sync_status",
         group: "sync",
-        summary: "Run bidirectional HLC sync cycle with Neon DB",
+        summary: "Get local device and optional network-delivery state (compatibility API)",
         args_example: "{}",
     },
     ApiCommandSpec {
@@ -318,12 +318,6 @@ pub const API_COMMANDS: &[ApiCommandSpec] = &[
         group: "sync",
         summary: "Inspect recent HLC sync outbox operations",
         args_example: r#"{"limit":50}"#,
-    },
-    ApiCommandSpec {
-        cmd: "test_cloud_connection",
-        group: "sync",
-        summary: "Test connectivity to configured Neon DB transport",
-        args_example: "{}",
     },
 ];
 

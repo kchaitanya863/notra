@@ -2,16 +2,14 @@ use clap::Parser;
 use notra_core::NotraEngine;
 use notra_server::{build_router, AppState};
 use notra_storage_sqlite::SqliteStore;
-use notra_sync_neon::NeonTransportMode;
 use std::io::Write;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser, Debug)]
-#[command(name = "notra-server", about = "Notra Offline-First + Neon DB Sync Server")]
+#[command(name = "notra-server", about = "Notra local-only workspace server")]
 struct Args {
     /// Port to bind HTTP & WebSocket server
     #[arg(long, env = "NOTRA_PORT", default_value_t = 3030)]
@@ -29,14 +27,6 @@ struct Args {
     #[arg(long, env = "NOTRA_DB_PATH", default_value = "./data/notra.db")]
     db_path: PathBuf,
 
-    /// Optional Neon DB PostgreSQL connection string
-    #[arg(long, env = "NEON_DATABASE_URL")]
-    neon_url: Option<String>,
-
-    /// Neon transport mode: postgres_wire or neon_http_sql
-    #[arg(long, env = "NEON_TRANSPORT_MODE", default_value = "postgres_wire")]
-    neon_mode: String,
-
     /// Path to static web frontend directory
     #[arg(long, env = "NOTRA_WEB_DIR")]
     web_dir: Option<PathBuf>,
@@ -45,9 +35,9 @@ struct Args {
     #[arg(long, env = "NOTRA_DEVICE_ID")]
     device_id: Option<String>,
 
-    /// Auto-sync interval in seconds (0 disables background polling)
-    #[arg(long, env = "NOTRA_SYNC_INTERVAL_SECS", default_value_t = 15)]
-    sync_interval_secs: u64,
+    /// Deliver due reminders once and exit; used by the desktop's OS scheduler.
+    #[arg(long)]
+    reminder_worker: bool,
 }
 
 #[tokio::main]
@@ -59,11 +49,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init();
 
     let args = Args::parse();
+    if args.host != "127.0.0.1" && args.host != "::1" {
+        return Err("Notra only binds to a loopback address".into());
+    }
     let store = Arc::new(SqliteStore::open(&args.db_path)?);
+    if args.reminder_worker {
+        notra_server::automation::deliver_reminders(&store).map_err(|e| e.to_string())?;
+        return Ok(());
+    }
     let engine = Arc::new(NotraEngine::new(store, None, args.device_id).await?);
 
     // Seed starter workspace on fresh database
-    let ws = engine.ensure_seeded().await?;
+    let seeded =
+        notra_core::dispatch_command(&engine, notra_core::NotraCommand::EnsureSeeded).await;
+    if !seeded.ok {
+        return Err(seeded
+            .error
+            .unwrap_or_else(|| "Workspace initialization failed".into())
+            .into());
+    }
+    let ws: notra_core::Workspace = serde_json::from_value(
+        seeded
+            .data
+            .ok_or("Workspace initialization returned no data")?,
+    )?;
     tracing::info!(
         "Loaded workspace '{}' (device: {}, db: {})",
         ws.name,
@@ -72,48 +81,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     let state = Arc::new(AppState::new(engine.clone()));
-
-    if let Some(url) = args.neon_url {
-        let mode = match args.neon_mode.as_str() {
-            "neon_http_sql" | "http" => NeonTransportMode::NeonHttpSql,
-            _ => NeonTransportMode::PostgresWire,
-        };
-        match state.configure_neon(Some(url), mode, true).await {
-            Ok(cfg) => {
-                tracing::info!(
-                    "Configured Neon cloud sync ({:?}) -> host={:?} db={:?}",
-                    cfg.mode,
-                    cfg.host,
-                    cfg.database
-                );
-            }
-            Err(e) => tracing::warn!("Failed to configure NEON_DATABASE_URL: {e}"),
-        }
-    } else {
-        state.restore_persisted_neon().await;
-    }
-
-    // Background auto-sync loop when online + Neon configured
-    if args.sync_interval_secs > 0 {
-        let bg_engine = engine.clone();
-        let interval = args.sync_interval_secs;
-        tokio::spawn(async move {
-            let mut ticker = tokio::time::interval(Duration::from_secs(interval));
-            loop {
-                ticker.tick().await;
-                if bg_engine.is_offline_mode() {
-                    continue;
-                }
-                if let Ok(st) = bg_engine.sync_status().await {
-                    if st.cloud_configured {
-                        if let Err(e) = bg_engine.sync_now().await {
-                            tracing::debug!("Background Neon sync skipped/error: {e}");
-                        }
-                    }
-                }
-            }
-        });
-    }
+    let worker_store = Arc::new(SqliteStore::open(&args.db_path)?);
+    let _worker = notra_server::automation::start_background(worker_store, engine.clone())?;
 
     // Auto-discover web directory
     let web_dir = args.web_dir.or_else(|| {
@@ -124,21 +93,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 candidates.push(exe_dir.join("web"));
             }
         }
-        candidates.into_iter().find(|p| p.join("index.html").exists())
+        candidates
+            .into_iter()
+            .find(|p| p.join("index.html").exists())
     });
 
     if let Some(ref d) = web_dir {
         tracing::info!("Serving Web UI from {}", d.display());
     } else {
-        tracing::warn!("No web directory found; running in API-only mode");
+        tracing::info!("Serving embedded frontend");
     }
 
     let app = build_router(state, web_dir);
-    let addr: SocketAddr = format!("{}:{}", args.host, args.port).parse()?;
+    let address = args.host.parse::<std::net::IpAddr>()?;
+    let addr = SocketAddr::new(address, args.port);
     let listener = match tokio::net::TcpListener::bind(addr).await {
         Ok(l) => l,
         Err(e) if args.fallback_random_port && e.kind() == std::io::ErrorKind::AddrInUse => {
-            let fallback_addr: SocketAddr = format!("{}:0", args.host).parse()?;
+            let fallback_addr = SocketAddr::new(address, 0);
             tokio::net::TcpListener::bind(fallback_addr).await?
         }
         Err(e) => return Err(e.into()),

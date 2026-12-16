@@ -1,6 +1,6 @@
 ---
 name: notra-cli
-description: Operate Notra (offline-first Notion-style workspace + relational databases + Neon DB sync) from the terminal or MCP using the `notra` CLI. Use when an AI agent or script needs to search notes, read/create/edit pages as Markdown, query or mutate typed database rows, manage comments/snapshots, or drive Notra over MCP stdio.
+description: Operate Notra's local notes, relational databases, retained history and file backups from the terminal or MCP using the `notra` CLI.
 ---
 
 # Notra Agent CLI & MCP (`notra`)
@@ -16,14 +16,14 @@ notra --json workspace ls
 notra --json page ls --tree
 notra --json db ls
 notra --json db schema "<Database Title or ID>"
-notra api ls                    # Discover all 49 low-level NotraCommand RPCs
+notra api ls                    # Discover supported RPCs and argument examples
 ```
 
 ## Reading & Editing Pages as Markdown
 
 ```bash
 # Search offline SQLite FTS5 index
-notra --json search "Neon sync" --limit 10
+notra --json search "Roadmap" --limit 10
 
 # Read a page as clean Markdown (default) or full JSON bundle
 notra page get "Product Roadmap"
@@ -66,6 +66,20 @@ notra api ls page
 notra --json api call sync_status
 notra --json api call query_database --args '{"database_id":"<UUID>"}'
 ```
+
+## Local backups and recovery
+
+```text
+notra backup save workspace.notra
+notra backup restore workspace.notra --yes
+notra status
+```
+
+Backups include all workspaces, attachments and retained history. Save refuses to overwrite an existing file. Restore replaces every workspace after validation and preserves a pre-restore recovery file; always get explicit user authorization before running it. Backups are unencrypted. Users may save them in OneDrive/iCloud folders; never move the live WAL database into a synced folder.
+
+Use raw `local` with an `operation` object for automatic history, reminder and webhook settings; for example `{"operation":{"action":"status"}}`. Pass JSON with `--args-file` when shell quoting is inconvenient. Restoring an entity requires its parents to exist. Do not delete history, discard drafts or enable outgoing webhooks without the user's direction.
+
+Neon sync/configuration are removed. The local database is authoritative; remote-only content is not imported. Legacy `sync_status` remains a compatibility read, not cloud synchronization.
 
 ## MCP Server (`notra mcp`)
 

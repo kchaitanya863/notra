@@ -1,8 +1,10 @@
 // Full Notion-Style Block Editor: 20+ Block Types, Rich Text, Slash Menu, [[ Mentions,
 // Markdown Shortcuts, Selection Formatting Toolbar, Drag-Drop Reorder & Synced Blocks
 
-import { dispatch, uploadBlob } from './api.js';
+import { dispatch, dispatchWithoutSaveFlush, uploadBlob } from './api.js';
 import { renderDatabaseEmbed } from './database.js';
+import { createSaveQueue } from './save-queue.mjs';
+import { createDraftJournal } from './draft-journal.mjs';
 import {
   state,
   escapeHtml,
@@ -12,8 +14,97 @@ import {
   openPopover,
   closePopover,
   showToast,
-  debounce,
 } from './state.js';
+
+const saveQueues = new Map();
+const saveStates = new Map();
+let draftJournal = null;
+
+export function configureEditorDrafts(instanceId) {
+  draftJournal = createDraftJournal(localStorage, instanceId, crypto.randomUUID());
+}
+
+export function listEditorDrafts() {
+  return draftJournal?.list() || [];
+}
+
+export function discardEditorDraft(key) {
+  if (!draftJournal) throw new Error('Draft recovery is not initialized');
+  draftJournal.remove(key);
+}
+
+export async function recoverEditorDraft(key) {
+  await flushEditorSaves();
+  const draft = listEditorDrafts().find((item) => item.key === key);
+  if (!draft) throw new Error('This draft no longer exists');
+  if (draft.error) throw new Error(draft.error);
+  await dispatchWithoutSaveFlush(draft.command.cmd, draft.command.args);
+  draftJournal.remove(draft.key);
+}
+
+export async function recoverEditorDrafts() {
+  await flushEditorSaves();
+  const drafts = listEditorDrafts();
+  if (!drafts.length) return;
+  const targets = new Set();
+  for (const draft of drafts) {
+    if (draft.error) throw new Error('Some drafts need review in Storage & Backups.');
+    const target = `${draft.command.cmd}:${draft.command.args.page_id || draft.command.args.block_id}`;
+    if (targets.has(target)) throw new Error('Multiple sessions have drafts for the same field. Review and recover them individually in Storage & Backups.');
+    targets.add(target);
+  }
+  if (!confirm(`Recover ${drafts.length} pending edits? This replaces the matching current fields. Cancel keeps the drafts for review in Storage & Backups.`)) return;
+  for (const draft of drafts) {
+    await dispatchWithoutSaveFlush(draft.command.cmd, draft.command.args);
+    draftJournal.remove(draft.key);
+  }
+}
+
+function journalEdit(key, command) {
+  try {
+    draftJournal?.write(key, command);
+  } catch (error) {
+    showToast(`Draft recovery is unavailable: ${error.message}. Keep this window open until saved.`, 'error');
+  }
+}
+
+function acknowledgeDraft(key, command) {
+  try {
+    draftJournal?.acknowledge(key, command);
+  } catch (error) {
+    showToast(`Saved, but the recovery draft could not be cleared: ${error.message}`, 'error');
+  }
+}
+
+function getSaveQueue(key, save) {
+  if (!saveQueues.has(key)) {
+    saveQueues.set(key, createSaveQueue(save, (next) => {
+      const previous = saveStates.get(key);
+      saveStates.set(key, next);
+      const indicator = document.getElementById('page-save-indicator');
+      const states = [...saveStates.values()];
+      if (indicator) {
+        indicator.textContent = states.some((s) => s.error)
+          ? 'Save failed — retry by leaving the page'
+          : states.some((s) => s.pending) ? 'Saving…' : 'Saved locally';
+      }
+      if (next.error && next.error !== previous?.error) {
+        showToast(`Save failed: ${next.error.message}. Your edit is still pending.`, 'error');
+      }
+    }));
+  }
+  return saveQueues.get(key);
+}
+
+export async function flushEditorSaves() {
+  do {
+    for (const queue of saveQueues.values()) await queue.flush();
+  } while (hasPendingEditorSaves());
+}
+
+export function hasPendingEditorSaves() {
+  return [...saveQueues.values()].some((queue) => queue.hasPending());
+}
 
 let draggedBlockId = null;
 let slashState = null; // { blockId, el, filter, selectedIdx, afterBlockId, parentBlockId }
@@ -160,29 +251,26 @@ export function renderPageBundle(bundle, callbacks) {
     }
   };
 
-  let lastSavedTitle = page.title || 'Untitled';
-  const persistTitle = async () => {
-    const nextTitle = titleEl.textContent.trim() || 'Untitled';
-    updateCurrentBreadcrumbTitle(nextTitle);
-    if (nextTitle === lastSavedTitle) return;
-    lastSavedTitle = nextTitle;
-    await dispatch('update_page', { page_id: page.id, patch: { title: nextTitle } });
-    await callbacks.refreshWorkspace();
+  const titleQueue = getSaveQueue(`page:${page.id}`, async (nextTitle) => {
+    const args = { page_id: page.id, patch: { title: nextTitle } };
+    await dispatchWithoutSaveFlush('update_page', args);
+    acknowledgeDraft(`page:${page.id}`, { cmd: 'update_page', args });
+    callbacks.refreshWorkspace().catch((err) => showToast(err.message, 'error'));
     callbacks.refreshSyncStatus?.();
-  };
-  const debouncedPersistTitle = debounce(persistTitle, 260);
+  });
   titleEl.oninput = () => {
     const nextTitle = titleEl.textContent.trim() || 'Untitled';
     updateCurrentBreadcrumbTitle(nextTitle);
-    debouncedPersistTitle();
+    journalEdit(`page:${page.id}`, { cmd: 'update_page', args: { page_id: page.id, patch: { title: nextTitle } } });
+    titleQueue.enqueue(nextTitle);
   };
   titleEl.onblur = () => {
-    persistTitle();
+    titleQueue.flush().catch(() => {});
   };
   titleEl.onkeydown = async (e) => {
     if (e.key === 'Enter') {
       e.preventDefault();
-      await persistTitle();
+      await titleQueue.flush();
       if (blocks.length > 0) {
         focusBlock(blocks[0].id, false);
       } else {
@@ -349,13 +437,18 @@ function buildBlockElement(block, page, siblings, idx, numCounter, byParent, hea
   body.className = 'block-body';
   const c = block.content;
 
-  const saveContent = debounce(async (nextContent) => {
-    block.content = nextContent;
-    document.getElementById('page-save-indicator').textContent = 'Saving…';
-    await dispatch('update_block', { block_id: block.id, patch: { content: nextContent } });
-    document.getElementById('page-save-indicator').textContent = 'Saved locally';
+  const blockQueue = getSaveQueue(`block:${block.id}`, async (nextContent) => {
+    const args = { block_id: block.id, patch: { content: nextContent } };
+    await dispatchWithoutSaveFlush('update_block', args);
+    acknowledgeDraft(`block:${block.id}`, { cmd: 'update_block', args });
     callbacks.refreshSyncStatus?.();
-  }, 240);
+  });
+  const saveContent = (nextContent) => {
+    Object.assign(c, nextContent);
+    block.content = c;
+    journalEdit(`block:${block.id}`, { cmd: 'update_block', args: { block_id: block.id, patch: { content: nextContent } } });
+    blockQueue.enqueue(nextContent);
+  };
 
   if (
     c.type === 'paragraph' ||
@@ -514,7 +607,7 @@ function buildBlockElement(block, page, siblings, idx, numCounter, byParent, hea
     `;
     body.appendChild(a);
   } else if (c.type === 'table') {
-    body.appendChild(buildSimpleTableBlock(block, c.data, locked, callbacks));
+    body.appendChild(buildSimpleTableBlock(block, c.data, locked, callbacks, saveContent));
   } else if (c.type === 'table_of_contents') {
     const toc = document.createElement('div');
     toc.className = 'block-toc';
@@ -697,10 +790,8 @@ function createRichTextEditable(block, page, siblings, idx, locked, saveContent,
       closeMentionMenu();
     }
 
-    if (!(slashState && slashState.blockId === block.id)) {
-      const spans = htmlToSpans(el);
-      saveContent({ ...block.content, rich_text: spans });
-    }
+    const spans = htmlToSpans(el);
+    saveContent({ ...block.content, rich_text: spans });
   });
 
   el.addEventListener('keydown', async (e) => {
@@ -841,16 +932,13 @@ function placeholderFor(t) {
   return m[t] || '';
 }
 
-function buildSimpleTableBlock(block, data, locked, callbacks) {
+function buildSimpleTableBlock(block, data, locked, callbacks, saveContent) {
   const wrap = document.createElement('div');
   wrap.className = 'block-table-wrap';
   const table = document.createElement('table');
   table.className = 'block-table';
 
-  const persistTable = debounce(async () => {
-    await dispatch('update_block', { block_id: block.id, patch: { content: { type: 'table', data } } });
-    callbacks.refreshSyncStatus?.();
-  }, 260);
+  const persistTable = () => saveContent({ type: 'table', data });
 
   data.rows.forEach((rowCells, rIdx) => {
     const tr = document.createElement('tr');
@@ -1063,7 +1151,7 @@ async function buildNewBlockContent(type, pageId, callbacks) {
       return { type: 'image', url: uploaded.url, blob_id: uploaded.meta.id, caption: [{ text: uploaded.meta.filename, annotations: {} }], width_percent: null };
     }
     case 'bookmark': {
-      const url = prompt('Bookmark URL:', 'https://neon.tech');
+      const url = prompt('Bookmark URL:', 'https://example.com');
       if (!url) return null;
       const title = prompt('Bookmark Title (optional):', url) || url;
       return { type: 'bookmark', url, title, description: null, caption: [] };
@@ -1346,7 +1434,7 @@ export function openCoverPicker(anchorEl, page, callbacks) {
       <div class="menu-section-label">Curated Gradients</div>
       <div class="cover-grid"></div>
       <div class="menu-divider"></div>
-      <button class="menu-item" id="cov-upload"><span class="menu-item-icon">↥</span><span>Upload image (Local + Neon Blob)</span></button>
+      <button class="menu-item" id="cov-upload"><span class="menu-item-icon">↥</span><span>Upload local image</span></button>
       <button class="menu-item" id="cov-url"><span class="menu-item-icon">🔗</span><span>Paste image URL</span></button>
     `;
     const grid = pop.querySelector('.cover-grid');

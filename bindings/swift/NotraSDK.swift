@@ -27,6 +27,7 @@ public final class NotraClient: ObservableObject {
         }
     }
 
+    @available(*, deprecated, message: "Cloud sync was removed. Use local workspace backups.")
     public func configureNeon(connectionString: String?, mode: String = "postgres_wire") -> String {
         guard let h = handle else { return "{\"ok\":false,\"error\":\"closed\"}" }
         let resPtr: UnsafeMutablePointer<CChar>? = (connectionString ?? "").withCString { urlPtr in

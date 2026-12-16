@@ -1,11 +1,10 @@
 //! Generic C-ABI Native Bridge for Notra.
 //!
 //! Allows Swift (macOS/iOS), Kotlin (Android), C/C++ (Linux/Windows), Dart/Flutter,
-//! and Python apps to embed the exact same offline-first SQLite + Neon DB sync Rust core.
+//! and Python apps to embed the same local-first SQLite workspace core.
 
 use notra_core::{dispatch_command, NotraCommand, NotraEngine, NotraResponse};
 use notra_storage_sqlite::SqliteStore;
-use notra_sync_neon::{build_neon_transport, NeonTransportMode};
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_void};
 use std::sync::{Arc, Mutex};
@@ -101,7 +100,7 @@ pub unsafe extern "C" fn notra_open(
 pub unsafe extern "C" fn notra_configure_neon(
     handle: *mut NotraHandle,
     neon_url: *const c_char,
-    mode: *const c_char,
+    _mode: *const c_char,
 ) -> *mut c_char {
     if handle.is_null() {
         return response_to_c(NotraResponse::err("Null NotraHandle"));
@@ -125,27 +124,9 @@ pub unsafe extern "C" fn notra_configure_neon(
         };
     }
 
-    let mode_str = if mode.is_null() {
-        "postgres_wire"
-    } else {
-        CStr::from_ptr(mode).to_str().unwrap_or("postgres_wire")
-    };
-    let transport_mode = match mode_str {
-        "neon_http_sql" | "http" => NeonTransportMode::NeonHttpSql,
-        _ => NeonTransportMode::PostgresWire,
-    };
-
-    match build_neon_transport(url_str, transport_mode) {
-        Ok(transport) => {
-            h.engine.set_transport(Some(transport));
-            let status = h.runtime.block_on(h.engine.sync_status());
-            match status {
-                Ok(s) => response_to_c(NotraResponse::success(s)),
-                Err(e) => response_to_c(NotraResponse::err(e.to_string())),
-            }
-        }
-        Err(e) => response_to_c(NotraResponse::err(e.to_string())),
-    }
+    response_to_c(NotraResponse::err(
+        "Neon sync has been removed. Use local workspace backups instead.",
+    ))
 }
 
 /// # Safety
@@ -254,7 +235,7 @@ mod tests {
             let ws_id = parsed["data"]["id"].as_str().unwrap();
 
             let search_cmd = CString::new(format!(
-                r#"{{"cmd":"search","args":{{"workspace_id":"{ws_id}","query":"Neon","limit":10}}}}"#
+                r#"{{"cmd":"search","args":{{"workspace_id":"{ws_id}","query":"Offline","limit":10}}}}"#
             ))
             .unwrap();
             let search_ptr = notra_dispatch_json(handle, search_cmd.as_ptr());

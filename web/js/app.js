@@ -1,6 +1,7 @@
 // Notra Web Application Entrypoint — Bootstrap, Live WebSocket Sync & Keyboard Shortcuts
 
-import { dispatch, getSyncConfig, connectEventStream } from './api.js';
+import { dispatch, connectEventStream, setBeforeDispatch } from './api.js';
+import { openLocalSettings as openSyncModal } from './local-ui.js';
 import {
   state,
   closePopover,
@@ -14,10 +15,13 @@ import {
   closeSlashMenu,
   closeMentionMenu,
   focusBlock,
+  flushEditorSaves,
+  hasPendingEditorSaves,
+  configureEditorDrafts,
+  recoverEditorDrafts,
 } from './editor.js';
 import {
   openSearchModal,
-  openSyncModal,
   openTemplatesModal,
   openGraphModal,
   openImportMarkdownModal,
@@ -41,6 +45,21 @@ const callbacks = {
 };
 
 async function init() {
+  setBeforeDispatch(flushEditorSaves);
+  window.__notraFlushAndClose = async () => {
+    try {
+      await flushEditorSaves();
+      await window.__TAURI__.core.invoke('finish_close');
+    } catch (error) {
+      showToast(`Cannot close while edits are unsaved: ${error.message}`, 'error');
+    }
+  };
+  window.addEventListener('beforeunload', (event) => {
+    if (hasPendingEditorSaves()) {
+      event.preventDefault();
+      event.returnValue = '';
+    }
+  });
   if (window.__NOTRA_MACOS__ && !localStorage.getItem('notra_theme')) {
     state.theme = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
   }
@@ -53,6 +72,10 @@ async function init() {
   try {
     // Ensure starter workspace exists on fresh DB
     await dispatch('ensure_seeded');
+    const localStatus = await dispatch('local', { operation: { action: 'status' } });
+    state.localStatus = localStatus;
+    configureEditorDrafts(localStatus.instance_id);
+    try { await recoverEditorDrafts(); } catch (error) { showToast(`Draft recovery needs attention: ${error.message}`, 'error'); }
     state.workspaces = await dispatch('list_workspaces');
     const savedWs = localStorage.getItem('notra_active_ws');
     state.activeWorkspace =
@@ -78,6 +101,11 @@ async function init() {
 }
 
 async function switchWorkspace(wsId) {
+  try {
+    await flushEditorSaves();
+  } catch (_) {
+    return;
+  }
   state.workspaces = await dispatch('list_workspaces');
   state.activeWorkspace = state.workspaces.find((w) => w.id === wsId) || state.workspaces[0];
   localStorage.setItem('notra_active_ws', state.activeWorkspace.id);
@@ -116,6 +144,11 @@ async function refreshWorkspace(autoSelectFirst = false) {
 }
 
 async function selectPage(pageId) {
+  try {
+    await flushEditorSaves();
+  } catch (_) {
+    return;
+  }
   state.currentPageId = pageId;
   localStorage.setItem('notra_active_page', pageId);
   closeSlashMenu();
@@ -128,6 +161,7 @@ async function selectPage(pageId) {
 async function reloadCurrentPage(focusBlockId = null) {
   if (!state.currentPageId) return;
   try {
+    await flushEditorSaves();
     const bundle = await dispatch('get_page_bundle', { page_id: state.currentPageId });
     state.currentBundle = bundle;
     renderPageBundle(bundle, callbacks);
@@ -159,9 +193,7 @@ async function createPage(parentId = null) {
 
 async function refreshSyncStatus() {
   try {
-    const [status, cfg] = await Promise.all([dispatch('sync_status'), getSyncConfig()]);
-    state.syncStatus = status;
-    state.neonConfig = cfg;
+    state.syncStatus = await dispatch('sync_status');
     renderSyncBadges();
   } catch (_) {}
 }
@@ -174,7 +206,7 @@ function renderSyncBadges() {
   const offBtn = document.getElementById('btn-offline-toggle');
   const offLbl = document.getElementById('offline-toggle-label');
   offBtn.classList.toggle('is-offline', Boolean(s.offline_mode));
-  offLbl.textContent = s.offline_mode ? 'Offline' : 'Online';
+  offLbl.textContent = s.offline_mode ? 'Network paused' : 'Local';
 
   // Sync status chip
   const syncChip = document.getElementById('btn-sync-chip');
@@ -184,39 +216,9 @@ function renderSyncBadges() {
   const dot = document.getElementById('sidebar-sync-dot');
   dot.className = 'status-dot';
 
-  if (s.offline_mode) {
-    syncChip.classList.add('is-offline');
-    syncLbl.textContent = `Offline (${s.pending_ops_count} queued)`;
-    dot.classList.add('dot-offline');
-  } else if (s.state === 'syncing') {
-    syncLbl.textContent = 'Syncing Neon…';
-    dot.classList.add('dot-syncing');
-  } else if (s.state === 'error') {
-    syncChip.classList.add('is-error');
-    syncLbl.textContent = 'Sync Error';
-    dot.classList.add('dot-error');
-  } else if (s.cloud_configured) {
-    syncChip.classList.add('is-synced');
-    syncLbl.textContent =
-      s.pending_ops_count > 0
-        ? `Neon · ${s.pending_ops_count} pending`
-        : `Neon Synced`;
-    dot.classList.add('dot-synced');
-  } else {
-    syncLbl.textContent =
-      s.pending_ops_count > 0
-        ? `Local SQLite (${s.pending_ops_count} ops)`
-        : 'Local SQLite';
-    dot.classList.add('dot-local');
-  }
-
-  const badge = document.getElementById('sidebar-pending-badge');
-  if (s.pending_ops_count > 0) {
-    badge.textContent = String(s.pending_ops_count);
-    badge.classList.remove('hidden');
-  } else {
-    badge.classList.add('hidden');
-  }
+  syncLbl.textContent = 'Storage & Backups';
+  dot.classList.add('dot-local');
+  document.getElementById('sidebar-pending-badge').classList.add('hidden');
 }
 
 function applyTheme(theme) {
@@ -255,11 +257,7 @@ function bindChromeEvents() {
     const st = await dispatch('set_offline_mode', { offline: nextOffline });
     state.syncStatus = st;
     renderSyncBadges();
-    showToast(
-      nextOffline
-        ? 'Offline Mode ON — edits queue locally in SQLite'
-        : 'Back Online — ready to sync with Neon DB'
-    );
+    showToast(nextOffline ? 'Network activity paused. Editing stays local.' : 'Optional webhook delivery enabled. Editing stays local.');
   };
 
   document.getElementById('btn-sync-chip').onclick = () => openSyncModal(callbacks);

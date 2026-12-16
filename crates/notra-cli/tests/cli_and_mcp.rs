@@ -227,6 +227,35 @@ fn cli_agent_workflows_end_to_end() {
 }
 
 #[test]
+fn cli_backups_require_explicit_replacement_and_never_overwrite_existing_files() {
+    let tmp = TempDir::new("notra_cli_backup");
+    let db = tmp.path.join("local.db");
+    let backup = tmp.path.join("workspace.notra");
+    run_cli_json(&db, &["init"]);
+    let before = run_cli_json(&db, &["page", "ls"]);
+    let file = backup.to_str().unwrap();
+    run_cli_json(&db, &["backup", "save", file]);
+    let original = std::fs::read(&backup).unwrap();
+    assert!(!run_cli(&db, &["backup", "save", file]).status.success());
+    assert_eq!(std::fs::read(&backup).unwrap(), original);
+    assert!(!run_cli(&db, &["backup", "save", db.to_str().unwrap()])
+        .status
+        .success());
+    run_cli_json(&db, &["page", "create", "After backup"]);
+    assert!(!run_cli(&db, &["backup", "restore", file]).status.success());
+    assert_eq!(
+        run_cli_json(&db, &["page", "ls"]).as_array().unwrap().len(),
+        before.as_array().unwrap().len() + 1
+    );
+    let restored = run_cli_json(&db, &["backup", "restore", file, "--yes"]);
+    assert!(std::path::Path::new(restored["recovery_file"].as_str().unwrap()).exists());
+    assert_eq!(
+        run_cli_json(&db, &["page", "ls"]).as_array().unwrap().len(),
+        before.as_array().unwrap().len()
+    );
+}
+
+#[test]
 fn mcp_stdio_protocol_end_to_end() {
     let tmp = TempDir::new("notra_mcp_e2e");
     let db = tmp.path.join("mcp.db");
@@ -292,14 +321,22 @@ fn mcp_stdio_protocol_end_to_end() {
         &json!({"jsonrpc":"2.0","method":"notifications/initialized"}).to_string(),
     );
 
-    let ping_resp = rpc(&mut stdin, &mut reader, &json!({"jsonrpc":"2.0","id":2,"method":"ping"}));
+    let ping_resp = rpc(
+        &mut stdin,
+        &mut reader,
+        &json!({"jsonrpc":"2.0","id":2,"method":"ping"}),
+    );
     assert_eq!(ping_resp["id"], 2);
     assert!(ping_resp["result"].is_object());
 
     // 3. tools/list
-    let tools_resp = rpc(&mut stdin, &mut reader, &json!({"jsonrpc":"2.0","id":3,"method":"tools/list"}));
+    let tools_resp = rpc(
+        &mut stdin,
+        &mut reader,
+        &json!({"jsonrpc":"2.0","id":3,"method":"tools/list"}),
+    );
     let tools = tools_resp["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 18);
+    assert!(!tools.iter().any(|t| t["name"] == "notra_sync_now"));
     assert!(tools.iter().any(|t| t["name"] == "notra_create_page"));
     assert!(tools.iter().any(|t| t["name"] == "notra_dispatch"));
 

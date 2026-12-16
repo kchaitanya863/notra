@@ -9,7 +9,6 @@ export const state = {
   currentPageId: null,
   currentBundle: null,
   syncStatus: null,
-  neonConfig: null,
   expandedPages: new Set(),
   sidebarCollapsed: false,
   theme: localStorage.getItem('notra_theme') || 'light',

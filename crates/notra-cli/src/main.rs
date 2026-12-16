@@ -8,7 +8,7 @@ use client::{build_block_content, parse_kv_arg, property_type_name, NotraBackend
 use notra_core::markdown::{parse_inline_markdown, parse_markdown_to_blocks};
 use notra_core::{
     BacklinkInfo, Block, BlockContent, Comment, CreateBlockInput, CreatePageInput, Database,
-    FilterGroup, KnowledgeGraph, NotraCommand, NotionColor, Page, PageIcon, PagePatch,
+    FilterGroup, KnowledgeGraph, NotionColor, NotraCommand, Page, PageIcon, PagePatch,
     PageSnapshot, PageTreeNode, PropertyType, QueryResult, SortRule, TemplateSpec, Workspace,
 };
 use serde_json::{json, Value};
@@ -21,7 +21,7 @@ const SKILL_MD: &str = include_str!("../../../skills/notra-cli/SKILL.md");
 #[command(
     name = "notra",
     version,
-    about = "Agent-first CLI & MCP stdio server for Notra (offline-first Notion workspace + Neon DB sync)"
+    about = "Local-first workspace CLI & MCP server with file backups"
 )]
 struct Cli {
     /// Local SQLite database file (defaults to ./data/notra.db or macOS App Support)
@@ -44,25 +44,17 @@ struct Cli {
     #[arg(long, short = 'j', global = true)]
     json: bool,
 
-    /// Neon PostgreSQL connection string for cloud sync (local mode)
-    #[arg(long, global = true, env = "NEON_DATABASE_URL")]
-    neon_url: Option<String>,
-
-    /// Neon transport mode (postgres_wire | neon_http_sql)
-    #[arg(
-        long,
-        global = true,
-        env = "NEON_TRANSPORT_MODE",
-        default_value = "postgres_wire"
-    )]
-    neon_mode: String,
-
     #[command(subcommand)]
     command: Commands,
 }
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Save or restore a complete local workspace backup
+    Backup {
+        #[command(subcommand)]
+        action: BackupCommands,
+    },
     /// Manage workspaces
     #[command(visible_alias = "ws")]
     Workspace {
@@ -109,12 +101,7 @@ enum Commands {
     },
     /// Inspect workspace knowledge graph (nodes + hierarchy/mention edges)
     Graph,
-    /// Manage offline mode and Neon DB bidirectional HLC sync
-    Sync {
-        #[command(subcommand)]
-        action: Option<SyncCommands>,
-    },
-    /// Discover and call any of the 49 raw NotraCommand RPC endpoints (`ntn api` style)
+    /// Discover and call raw NotraCommand RPC endpoints
     Api {
         #[command(subcommand)]
         action: ApiCommands,
@@ -155,10 +142,20 @@ enum Commands {
         #[arg(long)]
         parent: Option<String>,
     },
-    /// Show offline/cloud sync status and pending ops (legacy alias)
+    /// Show local storage status
     Status,
-    /// Test connectivity and initialize schema on Neon DB (legacy alias)
-    NeonInit,
+}
+
+#[derive(Subcommand)]
+enum BackupCommands {
+    Save {
+        file: PathBuf,
+    },
+    Restore {
+        file: PathBuf,
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -303,7 +300,12 @@ enum DbCommands {
     /// Insert a row using schema-aware `-p Key=Value` pairs
     RowAdd {
         database: String,
-        #[arg(short = 'p', long = "prop", value_name = "KEY=VALUE", allow_hyphen_values = true)]
+        #[arg(
+            short = 'p',
+            long = "prop",
+            value_name = "KEY=VALUE",
+            allow_hyphen_values = true
+        )]
         props: Vec<String>,
         #[arg(long)]
         icon: Option<String>,
@@ -312,7 +314,12 @@ enum DbCommands {
     RowUpdate {
         database: String,
         row_id: String,
-        #[arg(short = 'p', long = "prop", value_name = "KEY=VALUE", allow_hyphen_values = true)]
+        #[arg(
+            short = 'p',
+            long = "prop",
+            value_name = "KEY=VALUE",
+            allow_hyphen_values = true
+        )]
         props: Vec<String>,
     },
     /// Soft-delete a database row by ID
@@ -371,30 +378,6 @@ enum TemplateCommands {
 }
 
 #[derive(Subcommand)]
-enum SyncCommands {
-    /// Show sync status & outbox count
-    Status,
-    /// Run bidirectional sync with Neon DB now
-    Now,
-    /// Switch to offline mode (edits queue in local SQLite)
-    Offline,
-    /// Switch back to online mode
-    Online,
-    /// List HLC sync conflicts audit log
-    Conflicts {
-        #[arg(long, default_value_t = 50)]
-        limit: usize,
-    },
-    /// Inspect recent HLC sync outbox ops
-    Ops {
-        #[arg(long, default_value_t = 50)]
-        limit: usize,
-    },
-    /// Test connectivity and initialize Neon DB schema
-    NeonInit,
-}
-
-#[derive(Subcommand)]
 enum ApiCommands {
     /// List all supported NotraCommand RPC names and argument examples
     Ls { filter: Option<String> },
@@ -444,7 +427,12 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Commands::Mcp {
             action: Some(McpCommands::Config { client }),
         } => {
-            return mcp::print_mcp_config(client, cli.db.as_deref(), cli.live, cli.server.as_deref());
+            return mcp::print_mcp_config(
+                client,
+                cli.db.as_deref(),
+                cli.live,
+                cli.server.as_deref(),
+            );
         }
         Commands::Api {
             action: ApiCommands::Ls { filter },
@@ -463,19 +451,39 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         _ => {}
     }
 
-    let backend = NotraBackend::connect(
-        cli.db,
-        cli.server,
-        cli.live,
-        cli.neon_url,
-        &cli.neon_mode,
-    )
-    .await?;
+    let backend = NotraBackend::connect(cli.db, cli.server, cli.live).await?;
 
     let ws_arg = cli.workspace.as_deref();
     let json_mode = cli.json;
 
     match cli.command {
+        Commands::Backup { action } => {
+            match action {
+                BackupCommands::Save { file } => {
+                    use std::io::Write;
+                    let parent = file
+                        .parent()
+                        .filter(|p| !p.as_os_str().is_empty())
+                        .unwrap_or_else(|| std::path::Path::new("."));
+                    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+                    temporary.write_all(&backend.export_backup().await?)?;
+                    temporary.as_file().sync_all()?;
+                    temporary.persist_noclobber(&file)?;
+                    println!("{}", serde_json::to_string(&json!({"saved":file}))?);
+                }
+                BackupCommands::Restore { file, yes } => {
+                    if !yes {
+                        anyhow::bail!("Restore replaces all local workspaces. Save a backup first, then pass --yes to confirm.");
+                    }
+                    let recovery = backend.restore_backup(std::fs::read(file)?).await?;
+                    println!(
+                        "{}",
+                        serde_json::to_string(&json!({"restored":true,"recovery_file":recovery}))?
+                    );
+                }
+            }
+            Ok(())
+        }
         Commands::Mcp {
             action: None | Some(McpCommands::Serve),
         } => mcp::run_mcp_stdio(&backend).await,
@@ -762,11 +770,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                         if json_mode {
                             println!("{}", serde_json::to_string_pretty(&created)?);
                         } else {
-                            println!(
-                                "Appended {} block(s) to page {}",
-                                created.len(),
-                                page_id
-                            );
+                            println!("Appended {} block(s) to page {}", created.len(), page_id);
                         }
                         return Ok(());
                     }
@@ -877,12 +881,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                             }
                             let txt = b.content.plain_text();
                             let preview = txt.lines().next().unwrap_or("");
-                            println!(
-                                "[{}] ({}) {}",
-                                b.content.block_type_name(),
-                                b.id,
-                                preview
-                            );
+                            println!("[{}] ({}) {}", b.content.block_type_name(), b.id, preview);
                         }
                     }
                     Ok(())
@@ -1050,7 +1049,11 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     }
                     Ok(())
                 }
-                DbCommands::RowAdd { database, props, icon } => {
+                DbCommands::RowAdd {
+                    database,
+                    props,
+                    icon,
+                } => {
                     let database_id = backend.resolve_database_id(&ws_id, &database).await?;
                     let entries = props
                         .iter()
@@ -1071,7 +1074,11 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     }
                     Ok(())
                 }
-                DbCommands::RowUpdate { database, row_id, props } => {
+                DbCommands::RowUpdate {
+                    database,
+                    row_id,
+                    props,
+                } => {
                     let database_id = backend.resolve_database_id(&ws_id, &database).await?;
                     let entries = props
                         .iter()
@@ -1159,10 +1166,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     if json_mode {
                         println!("{}", serde_json::to_string_pretty(&comment)?);
                     } else {
-                        println!(
-                            "Comment {} resolved={}",
-                            comment.id, comment.resolved
-                        );
+                        println!("Comment {} resolved={}", comment.id, comment.resolved);
                     }
                     Ok(())
                 }
@@ -1252,7 +1256,10 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                         println!("{}", serde_json::to_string_pretty(&templates)?);
                     } else {
                         for t in templates {
-                            println!("- [{}] {} ({}) — {}", t.id, t.name, t.category, t.description);
+                            println!(
+                                "- [{}] {} ({}) — {}",
+                                t.id, t.name, t.category, t.description
+                            );
                         }
                     }
                     Ok(())
@@ -1297,7 +1304,10 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 println!("No results for '{query}'");
             } else {
                 for h in hits {
-                    println!("- [{}] {} ({}) :: {}", h.page_id, h.title, h.score, h.snippet);
+                    println!(
+                        "- [{}] {} ({}) :: {}",
+                        h.page_id, h.title, h.score, h.snippet
+                    );
                 }
             }
             Ok(())
@@ -1331,48 +1341,6 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             Ok(())
         }
 
-        Commands::Sync { action } => match action.unwrap_or(SyncCommands::Now) {
-            SyncCommands::Status => {
-                let status = backend.dispatch_raw(NotraCommand::SyncStatus).await?;
-                println!("{}", serde_json::to_string_pretty(&status)?);
-                Ok(())
-            }
-            SyncCommands::Now => {
-                let report = backend.dispatch_raw(NotraCommand::SyncNow).await?;
-                println!("{}", serde_json::to_string_pretty(&report)?);
-                Ok(())
-            }
-            SyncCommands::Offline => {
-                let status = backend
-                    .dispatch_raw(NotraCommand::SetOfflineMode { offline: true })
-                    .await?;
-                println!("{}", serde_json::to_string_pretty(&status)?);
-                Ok(())
-            }
-            SyncCommands::Online => {
-                let status = backend
-                    .dispatch_raw(NotraCommand::SetOfflineMode { offline: false })
-                    .await?;
-                println!("{}", serde_json::to_string_pretty(&status)?);
-                Ok(())
-            }
-            SyncCommands::Conflicts { limit } => {
-                let conflicts = backend
-                    .dispatch_raw(NotraCommand::ListConflicts { limit })
-                    .await?;
-                println!("{}", serde_json::to_string_pretty(&conflicts)?);
-                Ok(())
-            }
-            SyncCommands::Ops { limit } => {
-                let ops = backend
-                    .dispatch_raw(NotraCommand::ListRecentOps { limit })
-                    .await?;
-                println!("{}", serde_json::to_string_pretty(&ops)?);
-                Ok(())
-            }
-            SyncCommands::NeonInit => run_neon_init(&backend).await,
-        },
-
         Commands::Api { action } => match action {
             ApiCommands::Ls { .. } => unreachable!(),
             ApiCommands::Call {
@@ -1382,7 +1350,9 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             } => {
                 let parsed_args: Option<Value> = match (args, args_file) {
                     (Some(s), _) => Some(serde_json::from_str(&s)?),
-                    (None, Some(path)) => Some(serde_json::from_str(&std::fs::read_to_string(path)?)?),
+                    (None, Some(path)) => {
+                        Some(serde_json::from_str(&std::fs::read_to_string(path)?)?)
+                    }
                     (None, None) => None,
                 };
                 let res = call_api_command(&backend, &cmd, parsed_args).await?;
@@ -1508,31 +1478,15 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             Ok(())
         }
         Commands::Status => {
-            let status = backend.dispatch_raw(NotraCommand::SyncStatus).await?;
+            let status = backend
+                .dispatch_raw(NotraCommand::Local {
+                    operation: notra_core::LocalCommand::Status,
+                })
+                .await?;
             println!("{}", serde_json::to_string_pretty(&status)?);
             Ok(())
         }
-        Commands::NeonInit => run_neon_init(&backend).await,
     }
-}
-
-async fn run_neon_init(backend: &NotraBackend) -> anyhow::Result<()> {
-    if let Some(engine) = backend.local_engine() {
-        let info = engine.test_cloud_connection().await?;
-        println!("{info}");
-        let report = engine.sync_now().await?;
-        println!(
-            "Neon schema verified and synced: pushed={} pulled={} seq={}",
-            report.pushed_ops, report.pulled_ops, report.new_server_seq
-        );
-    } else {
-        let info = backend
-            .dispatch_raw(NotraCommand::TestCloudConnection)
-            .await?;
-        let report = backend.dispatch_raw(NotraCommand::SyncNow).await?;
-        println!("{}", serde_json::to_string_pretty(&json!({ "info": info, "sync": report }))?);
-    }
-    Ok(())
 }
 
 async fn append_block_to_page(

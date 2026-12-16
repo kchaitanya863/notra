@@ -121,7 +121,7 @@ func renderIcon(pixels px: Int) -> Data? {
         linePath.fill()
     }
 
-    // Blue accent dot (Notra + Neon sync mark) in top-right of card
+    // Blue accent dot in top-right of card
     let dotDiameter = cardWidth * 0.17
     let dotRect = NSRect(
         x: cardRect.maxX - cardWidth * 0.16 - dotDiameter,

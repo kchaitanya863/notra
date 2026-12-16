@@ -1,60 +1,72 @@
-use crate::state::{AppState, MaskedNeonConfig};
+use crate::state::AppState;
 use axum::{
+    body::Bytes,
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        Multipart, Path, State,
+        DefaultBodyLimit, Multipart, Path, Request, State,
     },
     http::{header, StatusCode},
+    middleware::{self, Next},
     response::IntoResponse,
+    response::Response,
     routing::{get, post},
     Json, Router,
 };
 use futures::{SinkExt, StreamExt};
 use notra_core::{dispatch_command, NotraCommand, NotraResponse};
-use notra_sync_neon::NeonTransportMode;
-use serde::Deserialize;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
-
-#[derive(Deserialize)]
-struct ConfigureNeonRequest {
-    connection_string: Option<String>,
-    #[serde(default)]
-    mode: NeonTransportMode,
-    #[serde(default)]
-    test_connection: bool,
-    #[serde(default)]
-    sync_immediately: bool,
-}
 
 pub fn build_router(state: Arc<AppState>, web_dir: Option<PathBuf>) -> Router {
     let api = Router::new()
         .route("/health", get(health_handler))
         .route("/dispatch", post(dispatch_handler))
-        .route("/sync/config", get(get_sync_config_handler))
-        .route("/sync/configure", post(configure_neon_handler))
+        .route(
+            "/backup",
+            get(export_backup_handler).post(restore_backup_handler),
+        )
         .route("/blobs/{workspace_id}", post(upload_blob_handler))
         .route("/blob/{blob_id}", get(download_blob_handler))
         .route("/export/page/{page_id}/markdown", get(export_md_handler))
         .route("/export/page/{page_id}/html", get(export_html_handler))
         .route("/ws", get(ws_handler))
+        .layer(DefaultBodyLimit::max(512 * 1024 * 1024))
         .with_state(state);
 
     let mut router = Router::new()
         .nest("/api/v1", api)
-        .layer(
-            CorsLayer::new()
-                .allow_origin(Any)
-                .allow_methods(Any)
-                .allow_headers(Any),
-        );
+        .layer(middleware::from_fn(local_requests_only));
 
     if let Some(dir) = web_dir {
         let index_path = dir.join("index.html");
         let serve = ServeDir::new(&dir).not_found_service(ServeFile::new(index_path));
         router = router.fallback_service(serve);
+    } else {
+        router = router.fallback(embedded_frontend);
+    }
+
+    static WEB: include_dir::Dir<'_> = include_dir::include_dir!("$CARGO_MANIFEST_DIR/../../web");
+
+    async fn embedded_frontend(uri: axum::http::Uri) -> Response {
+        let path = uri.path().trim_start_matches('/');
+        let path = if path.is_empty() { "index.html" } else { path };
+        if path != "index.html" && !path.starts_with("js/") && !path.starts_with("styles/") {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        match WEB.get_file(path) {
+            Some(file) => (
+                [(
+                    header::CONTENT_TYPE,
+                    mime_guess::from_path(path)
+                        .first_or_octet_stream()
+                        .to_string(),
+                )],
+                file.contents(),
+            )
+                .into_response(),
+            None => StatusCode::NOT_FOUND.into_response(),
+        }
     }
 
     router
@@ -77,46 +89,75 @@ async fn dispatch_handler(
     Json(dispatch_command(&state.engine, cmd).await)
 }
 
-async fn get_sync_config_handler(State(state): State<Arc<AppState>>) -> Json<MaskedNeonConfig> {
-    let cfg = state.neon_meta.read().unwrap().clone();
-    Json(cfg)
+async fn local_requests_only(request: Request, next: Next) -> Response {
+    let host = request
+        .headers()
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("");
+    let valid_host = host
+        .parse::<axum::http::uri::Authority>()
+        .ok()
+        .map(|authority| matches!(authority.host(), "127.0.0.1" | "localhost" | "[::1]"))
+        .unwrap_or(false);
+    let valid_origin = request
+        .headers()
+        .get(header::ORIGIN)
+        .map(|origin| {
+            origin
+                .to_str()
+                .ok()
+                .and_then(|s| url::Url::parse(s).ok())
+                .map(|origin| {
+                    origin.scheme() == "http"
+                        && origin[url::Position::BeforeHost..url::Position::AfterPort] == *host
+                })
+                .unwrap_or(false)
+        })
+        .unwrap_or(true);
+    let cross_site = request
+        .headers()
+        .get("sec-fetch-site")
+        .and_then(|h| h.to_str().ok())
+        == Some("cross-site");
+    if !valid_host || !valid_origin || cross_site {
+        return (
+            StatusCode::FORBIDDEN,
+            "Only local, same-origin requests are allowed",
+        )
+            .into_response();
+    }
+    next.run(request).await
 }
 
-async fn configure_neon_handler(
+async fn export_backup_handler(State(state): State<Arc<AppState>>) -> Response {
+    match state.engine.export_backup().await {
+        Ok(bytes) => (
+            [
+                (header::CONTENT_TYPE, "application/vnd.notra.backup"),
+                (
+                    header::CONTENT_DISPOSITION,
+                    "attachment; filename=\"workspace.notra\"",
+                ),
+                (header::CACHE_CONTROL, "no-store"),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response(),
+    }
+}
+
+async fn restore_backup_handler(
     State(state): State<Arc<AppState>>,
-    Json(req): Json<ConfigureNeonRequest>,
+    bytes: Bytes,
 ) -> Json<NotraResponse> {
-    let masked = match state
-        .configure_neon(req.connection_string, req.mode, true)
-        .await
-    {
-        Ok(m) => m,
-        Err(e) => return Json(NotraResponse::err(e.to_string())),
-    };
-
-    let mut connection_info: Option<String> = None;
-    if req.test_connection && masked.configured {
-        match state.engine.test_cloud_connection().await {
-            Ok(info) => connection_info = Some(info),
-            Err(e) => return Json(NotraResponse::err(format!("Connection test failed: {e}"))),
-        }
+    match state.engine.restore_backup(&bytes).await {
+        Ok(path) => Json(NotraResponse::success(
+            serde_json::json!({"restored":true,"recovery_file":path}),
+        )),
+        Err(error) => Json(NotraResponse::err(error.to_string())),
     }
-
-    let mut sync_report = None;
-    if req.sync_immediately && masked.configured && !state.engine.is_offline_mode() {
-        match state.engine.sync_now().await {
-            Ok(r) => sync_report = Some(r),
-            Err(e) => return Json(NotraResponse::err(format!("Initial sync failed: {e}"))),
-        }
-    }
-
-    let status = state.engine.sync_status().await.ok();
-    Json(NotraResponse::success(serde_json::json!({
-        "config": masked,
-        "connection_info": connection_info,
-        "sync_report": sync_report,
-        "status": status,
-    })))
 }
 
 async fn upload_blob_handler(
@@ -167,8 +208,13 @@ async fn download_blob_handler(
                 (header::CONTENT_TYPE, meta.mime_type),
                 (
                     header::CACHE_CONTROL,
-                    "public, max-age=31536000, immutable".to_string(),
+                    "private, max-age=31536000, immutable".to_string(),
                 ),
+                (
+                    header::CONTENT_SECURITY_POLICY,
+                    "sandbox; default-src 'none'".to_string(),
+                ),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
             ],
             bytes,
         )
@@ -219,10 +265,7 @@ async fn export_html_handler(
     }
 }
 
-async fn ws_handler(
-    ws: WebSocketUpgrade,
-    State(state): State<Arc<AppState>>,
-) -> impl IntoResponse {
+async fn ws_handler(ws: WebSocketUpgrade, State(state): State<Arc<AppState>>) -> impl IntoResponse {
     ws.on_upgrade(move |socket| handle_ws(socket, state))
 }
 

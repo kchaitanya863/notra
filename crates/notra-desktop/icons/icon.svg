@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="background" x1="120" y1="64" x2="884" y2="968" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#29485c"/>
+      <stop offset="1" stop-color="#101d2d"/>
+    </linearGradient>
+    <linearGradient id="paper" x1="304" y1="184" x2="722" y2="840" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#fffef9"/>
+      <stop offset="1" stop-color="#e9f1ef"/>
+    </linearGradient>
+    <linearGradient id="fold" x1="640" y1="192" x2="714" y2="334" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#d8e6e5"/>
+      <stop offset="1" stop-color="#b9d1d2"/>
+    </linearGradient>
+    <linearGradient id="seal" x1="714" y1="684" x2="862" y2="882" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#67e0bf"/>
+      <stop offset="1" stop-color="#179a92"/>
+    </linearGradient>
+    <filter id="shadow" x="-35%" y="-25%" width="180%" height="180%">
+      <feDropShadow dx="0" dy="18" stdDeviation="18" flood-color="#020d19" flood-opacity=".28"/>
+    </filter>
+  </defs>
+  <rect x="40" y="40" width="944" height="944" rx="216" fill="url(#background)"/>
+  <rect x="42" y="42" width="940" height="940" rx="214" fill="none" stroke="#fff" stroke-opacity=".12" stroke-width="4"/>
+  <rect x="216" y="214" width="534" height="632" rx="62" transform="rotate(-9 483 530)" fill="#5a9c9d" opacity=".58"/>
+  <path d="M310 184h324l142 143v451a62 62 0 0 1-62 62H310a62 62 0 0 1-62-62V246a62 62 0 0 1 62-62Z" fill="url(#paper)" filter="url(#shadow)"/>
+  <path d="M634 184v107a36 36 0 0 0 36 36h106Z" fill="url(#fold)"/>
+  <rect x="326" y="284" width="166" height="14" rx="7" fill="#c6d9d9"/>
+  <path d="M342 675V372h64l194 214V372h64v303h-64L406 461v214Z" fill="#203a4d"/>
+  <circle cx="778" cy="780" r="110" fill="#102a36" opacity=".2" filter="url(#shadow)"/>
+  <circle cx="778" cy="774" r="105" fill="url(#seal)" stroke="#d7fff0" stroke-opacity=".9" stroke-width="8"/>
+  <path d="m732 775 30 31 63-68" fill="none" stroke="#fff" stroke-width="19" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

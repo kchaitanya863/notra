@@ -1,6 +1,17 @@
 // Notra Web API Client + Real-Time WebSocket Event Bridge
 
+let beforeDispatch = null;
+
+export function setBeforeDispatch(callback) {
+  beforeDispatch = callback;
+}
+
 export async function dispatch(cmd, args = undefined) {
+  if (beforeDispatch) await beforeDispatch();
+  return dispatchWithoutSaveFlush(cmd, args);
+}
+
+export async function dispatchWithoutSaveFlush(cmd, args = undefined) {
   const body = args === undefined ? { cmd } : { cmd, args };
   const res = await fetch('/api/v1/dispatch', {
     method: 'POST',
@@ -13,25 +24,6 @@ export async function dispatch(cmd, args = undefined) {
   const payload = await res.json();
   if (!payload.ok) {
     throw new Error(payload.error || 'Command failed');
-  }
-  return payload.data;
-}
-
-export async function getSyncConfig() {
-  const res = await fetch('/api/v1/sync/config');
-  if (!res.ok) throw new Error('Failed to load Neon sync config');
-  return res.json();
-}
-
-export async function configureNeon({ connection_string, mode, test_connection = true, sync_immediately = false }) {
-  const res = await fetch('/api/v1/sync/configure', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ connection_string, mode, test_connection, sync_immediately }),
-  });
-  const payload = await res.json();
-  if (!payload.ok) {
-    throw new Error(payload.error || 'Neon configuration failed');
   }
   return payload.data;
 }

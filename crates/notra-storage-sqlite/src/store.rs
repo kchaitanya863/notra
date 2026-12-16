@@ -7,13 +7,14 @@ use notra_core::{
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// Offline-first SQLite + FTS5 implementation of `notra_core::LocalStore`.
 ///
 /// Works seamlessly on Linux, macOS, Windows, iOS, and Android using bundled SQLite3.
 pub struct SqliteStore {
-    conn: Mutex<Connection>,
+    pub(crate) conn: Arc<Mutex<Connection>>,
+    pub(crate) path: Option<std::path::PathBuf>,
 }
 
 impl SqliteStore {
@@ -24,11 +25,37 @@ impl SqliteStore {
                     .map_err(|e| NotraError::Storage(format!("Failed to create db dir: {e}")))?;
             }
         }
-        let conn = Connection::open(path)
+        let conn = Connection::open(&path)
             .map_err(|e| NotraError::Storage(format!("Failed to open SQLite: {e}")))?;
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .map_err(map_err)?;
+        let existing: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='pages')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(map_err)?;
+        if version < 2 && existing {
+            let recovery = path
+                .as_ref()
+                .with_extension(format!("pre-offline-{}.db", uuid::Uuid::new_v4()));
+            conn.backup(rusqlite::DatabaseName::Main, &recovery, None)
+                .map_err(map_err)?;
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&recovery)
+                .and_then(|file| file.sync_all())
+                .map_err(|e| {
+                    NotraError::Storage(format!("Cannot preserve pre-migration backup: {e}"))
+                })?;
+        }
         run_migrations(&conn)?;
         Ok(Self {
-            conn: Mutex::new(conn),
+            conn: Arc::new(Mutex::new(conn)),
+            path: Some(path.as_ref().to_path_buf()),
         })
     }
 
@@ -37,23 +64,24 @@ impl SqliteStore {
             .map_err(|e| NotraError::Storage(format!("Failed to open in-memory SQLite: {e}")))?;
         run_migrations(&conn)?;
         Ok(Self {
-            conn: Mutex::new(conn),
+            conn: Arc::new(Mutex::new(conn)),
+            path: None,
         })
     }
 
-    fn lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>> {
+    pub(crate) fn lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>> {
         self.conn
             .lock()
             .map_err(|_| NotraError::Storage("SQLite connection mutex poisoned".into()))
     }
 }
 
-fn map_err(e: rusqlite::Error) -> NotraError {
+pub(crate) fn map_err(e: rusqlite::Error) -> NotraError {
     NotraError::Storage(e.to_string())
 }
 
 #[allow(clippy::too_many_arguments)]
-fn upsert_search_entry(
+pub(crate) fn upsert_search_entry(
     conn: &Connection,
     entity_key: &str,
     entity_type: &str,
@@ -81,6 +109,21 @@ fn upsert_search_entry(
 
 #[async_trait]
 impl LocalStore for SqliteStore {
+    fn begin_transaction(&self) -> Result<Box<dyn notra_core::LocalTransaction>> {
+        self.start_transaction()
+    }
+
+    fn local_command(&self, command: notra_core::LocalCommand) -> Result<serde_json::Value> {
+        self.run_local_command(command)
+    }
+
+    fn export_backup(&self) -> Result<Vec<u8>> {
+        self.create_backup()
+    }
+
+    fn restore_backup(&self, bytes: &[u8]) -> Result<String> {
+        self.import_backup(bytes)
+    }
     async fn upsert_workspace(&self, ws: &Workspace) -> Result<()> {
         let conn = self.lock()?;
         let data_json = serde_json::to_string(ws)?;
@@ -134,7 +177,8 @@ impl LocalStore for SqliteStore {
     }
 
     async fn upsert_page(&self, page: &Page) -> Result<()> {
-        let conn = self.lock()?;
+        let mut connection = self.lock()?;
+        let conn = connection.savepoint().map_err(map_err)?;
         let data_json = serde_json::to_string(page)?;
         conn.execute(
             "INSERT INTO pages (id, workspace_id, parent_id, database_id, title, position, is_favorite, is_template, deleted_at, updated_hlc, data_json)
@@ -176,7 +220,7 @@ impl LocalStore for SqliteStore {
             "",
             page.deleted_at.is_some(),
         )?;
-        Ok(())
+        conn.commit().map_err(map_err)
     }
 
     async fn get_page(&self, id: &str) -> Result<Option<Page>> {
@@ -212,7 +256,8 @@ impl LocalStore for SqliteStore {
     }
 
     async fn purge_page(&self, page_id: &str) -> Result<()> {
-        let conn = self.lock()?;
+        let mut connection = self.lock()?;
+        let conn = connection.savepoint().map_err(map_err)?;
         conn.execute(
             "DELETE FROM search_index WHERE page_id = ?1",
             params![page_id],
@@ -227,15 +272,14 @@ impl LocalStore for SqliteStore {
             .map_err(map_err)?;
         conn.execute("DELETE FROM comments WHERE page_id = ?1", params![page_id])
             .map_err(map_err)?;
-        conn.execute("DELETE FROM snapshots WHERE page_id = ?1", params![page_id])
-            .map_err(map_err)?;
         conn.execute("DELETE FROM pages WHERE id = ?1", params![page_id])
             .map_err(map_err)?;
-        Ok(())
+        conn.commit().map_err(map_err)
     }
 
     async fn upsert_block(&self, block: &Block) -> Result<()> {
-        let conn = self.lock()?;
+        let mut connection = self.lock()?;
+        let conn = connection.savepoint().map_err(map_err)?;
         let data_json = serde_json::to_string(block)?;
         let plain_text = block.content.plain_text();
         let block_type = block.content.block_type_name();
@@ -307,7 +351,7 @@ impl LocalStore for SqliteStore {
             &plain_text,
             block.deleted_at.is_some(),
         )?;
-        Ok(())
+        conn.commit().map_err(map_err)
     }
 
     async fn get_block(&self, id: &str) -> Result<Option<Block>> {
@@ -432,7 +476,8 @@ impl LocalStore for SqliteStore {
     }
 
     async fn upsert_database_row(&self, row: &DatabaseRow) -> Result<()> {
-        let conn = self.lock()?;
+        let mut connection = self.lock()?;
+        let conn = connection.savepoint().map_err(map_err)?;
         let data_json = serde_json::to_string(row)?;
         conn.execute(
             "INSERT INTO database_rows (id, workspace_id, database_id, page_id, position, deleted_at, updated_hlc, data_json)
@@ -479,7 +524,7 @@ impl LocalStore for SqliteStore {
             &combined_text,
             row.deleted_at.is_some(),
         )?;
-        Ok(())
+        conn.commit().map_err(map_err)
     }
 
     async fn get_database_row(&self, id: &str) -> Result<Option<DatabaseRow>> {
@@ -605,7 +650,7 @@ impl LocalStore for SqliteStore {
     async fn list_snapshots(&self, page_id: &str) -> Result<Vec<PageSnapshot>> {
         let conn = self.lock()?;
         let mut stmt = conn
-            .prepare("SELECT data_json FROM snapshots WHERE page_id = ?1 ORDER BY created_at DESC LIMIT 50")
+            .prepare("SELECT data_json FROM snapshots WHERE page_id = ?1 ORDER BY created_at DESC")
             .map_err(map_err)?;
         let rows = stmt
             .query_map(params![page_id], |r| r.get::<_, String>(0))
@@ -659,7 +704,12 @@ impl LocalStore for SqliteStore {
         Ok(out)
     }
 
-    async fn search(&self, workspace_id: &str, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
+    async fn search(
+        &self,
+        workspace_id: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<SearchHit>> {
         let conn = self.lock()?;
         let trimmed = query.trim();
         if trimmed.is_empty() {
@@ -679,7 +729,9 @@ impl LocalStore for SqliteStore {
                     })
                 })
                 .map_err(map_err)?;
-            return rows.collect::<std::result::Result<Vec<_>, _>>().map_err(map_err);
+            return rows
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(map_err);
         }
 
         // Build safe FTS5 prefix query from whitespace-separated tokens
@@ -736,7 +788,8 @@ impl LocalStore for SqliteStore {
             })
             .map_err(map_err)?;
 
-        rows.collect::<std::result::Result<Vec<_>, _>>().map_err(map_err)
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(map_err)
     }
 
     async fn find_backlinks(&self, page_id: &str) -> Result<Vec<BacklinkInfo>> {
@@ -840,9 +893,11 @@ impl LocalStore for SqliteStore {
     async fn count_unsynced_ops(&self) -> Result<usize> {
         let conn = self.lock()?;
         let cnt: i64 = conn
-            .query_row("SELECT COUNT(*) FROM sync_oplog WHERE synced = 0", [], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "SELECT COUNT(*) FROM sync_oplog WHERE synced = 0",
+                [],
+                |r| r.get(0),
+            )
             .map_err(map_err)?;
         Ok(cnt.max(0) as usize)
     }
@@ -974,7 +1029,7 @@ fn decode_sync_op_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Result<SyncOp>>
 mod tests {
     use super::*;
     use notra_core::{
-        BlockContent, CreateBlockInput, CreatePageInput, NotraEngine, NotionColor, RichTextSpan,
+        BlockContent, CreateBlockInput, CreatePageInput, NotionColor, NotraEngine, RichTextSpan,
     };
     use std::sync::Arc;
 

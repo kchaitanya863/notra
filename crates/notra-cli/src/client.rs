@@ -1,34 +1,31 @@
 use notra_core::markdown::{parse_inline_markdown, parse_markdown_to_blocks};
 use notra_core::{
-    dispatch_command, Block, BlockContent, CreateBlockInput, Database, NotraCommand, NotraEngine,
-    NotraResponse, NotionColor, Page, PageBreadcrumb, PagePatch, PropertyType, PropertyValue,
+    dispatch_command, Block, BlockContent, CreateBlockInput, Database, NotionColor, NotraCommand,
+    NotraEngine, NotraResponse, Page, PageBreadcrumb, PagePatch, PropertyType, PropertyValue,
     RichTextSpan, Workspace,
 };
 use notra_storage_sqlite::SqliteStore;
-use notra_sync_neon::{build_neon_transport, NeonTransportMode};
 use serde::de::DeserializeOwned;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-pub const DEFAULT_MACOS_LIVE_URL: &str = "http://127.0.0.1:47291";
+pub const DEFAULT_DESKTOP_LIVE_URL: &str = "http://127.0.0.1:47291";
 
-pub fn resolve_default_db_path() -> PathBuf {
+pub fn resolve_default_db_path() -> anyhow::Result<PathBuf> {
     let local = PathBuf::from("./data/notra.db");
     if local.exists() {
-        return local;
+        return Ok(local);
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
-        if let Some(home) = std::env::var_os("HOME") {
-            let mac_db = PathBuf::from(home).join("Library/Application Support/Notra/notra.db");
-            if mac_db.exists() || !std::path::Path::new("./Cargo.toml").exists() {
-                return mac_db;
-            }
+        let desktop_db = notra_storage_sqlite::desktop_db_path()?;
+        if desktop_db.exists() || !std::path::Path::new("./Cargo.toml").exists() {
+            return Ok(desktop_db);
         }
     }
-    local
+    Ok(local)
 }
 
 #[derive(Clone)]
@@ -45,28 +42,20 @@ impl NotraBackend {
         db: Option<PathBuf>,
         server: Option<String>,
         live: bool,
-        neon_url: Option<String>,
-        neon_mode: &str,
     ) -> anyhow::Result<Self> {
         if let Some(url) = server {
             return Self::remote(url);
         }
         if live {
-            return Self::remote(DEFAULT_MACOS_LIVE_URL.to_string());
+            return Self::remote(DEFAULT_DESKTOP_LIVE_URL.to_string());
         }
 
-        let db_path = db.unwrap_or_else(resolve_default_db_path);
-        let store = Arc::new(SqliteStore::open(&db_path)?);
-        let transport = if let Some(url) = neon_url {
-            let mode = match neon_mode {
-                "neon_http_sql" | "http" => NeonTransportMode::NeonHttpSql,
-                _ => NeonTransportMode::PostgresWire,
-            };
-            Some(build_neon_transport(&url, mode)?)
-        } else {
-            None
+        let db_path = match db {
+            Some(path) => path,
+            None => resolve_default_db_path()?,
         };
-        let engine = NotraEngine::new(store, transport, None).await?;
+        let store = Arc::new(SqliteStore::open(&db_path)?);
+        let engine = NotraEngine::new(store, None, None).await?;
         Ok(Self::Local(Arc::new(engine)))
     }
 
@@ -84,10 +73,44 @@ impl NotraBackend {
         })
     }
 
-    pub fn local_engine(&self) -> Option<&Arc<NotraEngine>> {
+    pub async fn export_backup(&self) -> anyhow::Result<Vec<u8>> {
         match self {
-            Self::Local(e) => Some(e),
-            Self::Remote { .. } => None,
+            Self::Local(engine) => Ok(engine.export_backup().await?),
+            Self::Remote { base_url, http } => Ok(http
+                .get(format!("{base_url}/api/v1/backup"))
+                .send()
+                .await?
+                .error_for_status()?
+                .bytes()
+                .await?
+                .to_vec()),
+        }
+    }
+
+    pub async fn restore_backup(&self, bytes: Vec<u8>) -> anyhow::Result<String> {
+        match self {
+            Self::Local(engine) => Ok(engine.restore_backup(&bytes).await?),
+            Self::Remote { base_url, http } => {
+                let response: NotraResponse = http
+                    .post(format!("{base_url}/api/v1/backup"))
+                    .header("Content-Type", "application/octet-stream")
+                    .body(bytes)
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json()
+                    .await?;
+                if !response.ok {
+                    anyhow::bail!(
+                        "{}",
+                        response.error.unwrap_or_else(|| "Restore failed".into())
+                    );
+                }
+                Ok(response
+                    .data
+                    .and_then(|v| v["recovery_file"].as_str().map(str::to_string))
+                    .ok_or_else(|| anyhow::anyhow!("Restore response omitted the recovery file"))?)
+            }
         }
     }
 
@@ -107,7 +130,7 @@ impl NotraBackend {
             }
             Self::Remote { base_url, http } => {
                 let endpoint = format!("{base_url}/api/v1/dispatch");
-                let res = http.post(&endpoint).json(&cmd).send().await.map_err(|e| {
+                let res = http.post(&endpoint).header("X-Notra-Client", "1").json(&cmd).send().await.map_err(|e| {
                     anyhow::anyhow!(
                         "Could not reach Notra HTTP server at {base_url}: {e}. Ensure `notra-server` or `Notra.app` is running, or omit --live/--server to use local SQLite."
                     )
@@ -210,7 +233,10 @@ impl NotraBackend {
             })
             .await?;
 
-        let active: Vec<&Page> = all_pages.iter().filter(|p| p.deleted_at.is_none()).collect();
+        let active: Vec<&Page> = all_pages
+            .iter()
+            .filter(|p| p.deleted_at.is_none())
+            .collect();
         let pool: Vec<&Page> = if allow_deleted {
             all_pages.iter().collect()
         } else {
@@ -223,7 +249,11 @@ impl NotraBackend {
             }
         }
 
-        let prefix_matches: Vec<&Page> = pool.iter().copied().filter(|p| p.id.starts_with(needle)).collect();
+        let prefix_matches: Vec<&Page> = pool
+            .iter()
+            .copied()
+            .filter(|p| p.id.starts_with(needle))
+            .collect();
         if prefix_matches.len() == 1 {
             return Ok(prefix_matches[0].id.clone());
         }
@@ -547,7 +577,8 @@ impl NotraBackend {
         } else {
             current_md.replacen(old_text, new_text, 1)
         };
-        self.replace_page_markdown(page_id, &updated_md, false).await
+        self.replace_page_markdown(page_id, &updated_md, false)
+            .await
     }
 
     pub async fn fetch_page_bundle(&self, page_id: &str) -> anyhow::Result<PageBundleView> {
@@ -723,9 +754,7 @@ fn coerce_property_value(
             Ok(PropertyValue::MultiSelect(value_as_string_list(raw_val)))
         }
         PropertyType::Person => Ok(PropertyValue::Person(value_as_string_list(raw_val))),
-        PropertyType::Relation { .. } => {
-            Ok(PropertyValue::Relation(value_as_string_list(raw_val)))
-        }
+        PropertyType::Relation { .. } => Ok(PropertyValue::Relation(value_as_string_list(raw_val))),
         PropertyType::Date => {
             if let Some(obj) = raw_val.as_object() {
                 let start = obj

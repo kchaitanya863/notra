@@ -18,4 +18,4 @@ pub use error::{NotraError, Result};
 pub use hlc::{Hlc, HlcClock};
 pub use model::*;
 pub use protocol::{dispatch_command, NotraCommand, NotraResponse};
-pub use traits::{CloudSyncTransport, LocalStore};
+pub use traits::{CloudSyncTransport, LocalCommand, LocalStore, LocalTransaction};
