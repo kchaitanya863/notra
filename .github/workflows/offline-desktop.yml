@@ -16,15 +16,17 @@ jobs:
         os: [windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - name: Initialize SHA-256 Git workspace
-        run: git init --object-format=sha256
-      - uses: actions/checkout@v4
-        with:
-          # Fetch the advertised ref after initializing the matching object format.
-          ref: ${{ github.ref }}
-      - name: Verify the requested revision was checked out
+      - name: Checkout exact SHA-256 revision
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: bash
-        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+        run: |
+          git init --object-format=sha256
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\r\n')"
+          git -c http.https://github.com/.extraheader="AUTHORIZATION: basic ${auth}" fetch --no-tags --no-recurse-submodules --depth=1 origin "$GITHUB_SHA"
+          git checkout --force --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
