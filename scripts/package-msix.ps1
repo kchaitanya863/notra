@@ -13,7 +13,7 @@ $executablePath = Join-Path $releaseDirectory 'notra-desktop.exe'
 $webViewLoaderPath = Join-Path $releaseDirectory 'WebView2Loader.dll'
 $iconPath = Join-Path $repositoryRoot 'crates\notra-desktop\icons\icon.png'
 
-foreach ($requiredPath in @($desktopConfigPath, $manifestTemplatePath, $executablePath, $webViewLoaderPath, $iconPath)) {
+foreach ($requiredPath in @($desktopConfigPath, $manifestTemplatePath, $executablePath, $iconPath)) {
     if (-not (Test-Path -LiteralPath $requiredPath -PathType Leaf)) {
         throw "Required input is missing: $requiredPath. Build the Windows desktop app first."
     }
@@ -33,7 +33,28 @@ New-Item -ItemType Directory -Path $stagingDirectory | Out-Null
 
 try {
     Copy-Item -LiteralPath $executablePath -Destination (Join-Path $stagingDirectory 'notra-desktop.exe')
-    Copy-Item -LiteralPath $webViewLoaderPath -Destination (Join-Path $stagingDirectory 'WebView2Loader.dll')
+    $buildTarget = $env:CARGO_BUILD_TARGET
+    if (-not $buildTarget) {
+        $rustcCommand = Get-Command rustc -ErrorAction SilentlyContinue
+        if ($rustcCommand) {
+            $hostLine = & $rustcCommand.Source -vV | Where-Object { $_ -match '^host: ' }
+            if ($hostLine) {
+                $buildTarget = $hostLine -replace '^host: ', ''
+            }
+        }
+    }
+    if ($buildTarget -and $buildTarget -notmatch '^x86_64-pc-windows-(msvc|gnu)$') {
+        throw "The Store package is x64-only; unsupported Rust target: $buildTarget."
+    }
+    if (Test-Path -LiteralPath $webViewLoaderPath -PathType Leaf) {
+        Copy-Item -LiteralPath $webViewLoaderPath -Destination (Join-Path $stagingDirectory 'WebView2Loader.dll')
+    }
+    elseif ($buildTarget -match 'windows-gnu$') {
+        throw 'The GNU Windows build requires WebView2Loader.dll beside the executable.'
+    }
+    elseif (-not $buildTarget) {
+        throw 'Could not determine the Rust build target. Install Rust or set CARGO_BUILD_TARGET before packaging.'
+    }
 
     $assetsDirectory = Join-Path $stagingDirectory 'Assets'
     New-Item -ItemType Directory -Path $assetsDirectory | Out-Null
