@@ -37,6 +37,10 @@ jobs:
       - run: npm run test:frontend
       - run: cargo test --workspace --locked
       - run: npm run desktop:build
+      - name: Package unsigned Microsoft Store MSIX
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/package-msix.ps1
       - run: node scripts/package-checksums.mjs target/release/bundle
       - uses: actions/upload-artifact@v4
         with:

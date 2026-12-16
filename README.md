@@ -16,9 +16,11 @@ npm run desktop:dev
 npm run desktop:build
 ```
 
-Windows packages include the offline WebView2 installer. Building/installing prerequisites can require downloads; the installed workspace does not require network access. macOS requires version 13 or newer. Install the application before enabling OS notifications or closed-app reminders.
+Windows MSI/NSIS installers include the offline WebView2 installer. The Store MSIX uses the installed Evergreen WebView2 runtime and does not bundle that installer. Building/installing prerequisites can require downloads; the installed workspace does not require network access. macOS requires version 13 or newer. Install the application before enabling OS notifications or closed-app reminders.
 
 On Windows, the build produces `target\release\notra-desktop.exe` and installers in `target\release\bundle`. A standalone EXE is for personal testing, not distribution: it needs WebView2 installed, and GNU builds also require `WebView2Loader.dll` beside it. Use the bundled installer for normal installation and missing WebView2 setup. Notes stay in the local application-data directory, not beside the EXE.
+
+To package the Windows build for the Microsoft Store, run `npm run desktop:package-msix` after `npm run desktop:build`. The script requires the Windows SDK's `MakeAppx.exe` and produces an unsigned x64 MSIX in `target\release\bundle\msix`; the Store product identity is reserved for Notra Desktop, and Microsoft signs Store submissions. This package is not a locally signed installer.
 
 The icon master is the fully vector `crates/notra-desktop/icons/icon.svg`. Native multi-resolution ICO, ICNS and PNG assets are generated from it; Windows requires an ICO inside the EXE rather than an SVG.
 

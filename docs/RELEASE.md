@@ -11,7 +11,9 @@ release qualification.
   revision check, frontend tests, locked Rust workspace tests and native package
   build. Downloaded CI bundles include SHA-256 checksums and are tied to that
   run; they are for verification, not signed end-user distribution.
-- Windows installers are signed with a trusted code-signing certificate.
+- Windows MSI/EXE installers are signed with a trusted code-signing certificate.
+  The Store-bound MSIX is built unsigned with the reserved Notra Desktop identity
+  and must be submitted through Partner Center for Microsoft Store signing.
   macOS applications and disk images are Developer ID signed and notarized.
   Do not advertise unsigned or ad-hoc-signed bundles as production releases.
 - Install and upgrade each package on a clean supported OS account while

@@ -6,7 +6,8 @@
   "scripts": {
     "test:frontend": "node --test",
     "desktop:dev": "cd crates/notra-desktop && tauri dev",
-    "desktop:build": "cd crates/notra-desktop && tauri build"
+    "desktop:build": "cd crates/notra-desktop && tauri build",
+    "desktop:package-msix": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-msix.ps1"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.0.0"
